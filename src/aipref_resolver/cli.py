@@ -26,7 +26,8 @@ purposes:
   search     building a search index / search results
   crawl      only ask whether robots.txt allows fetching
 
-exit codes (check): 0 allowed, 1 disallowed, 3 unspecified, 2 usage error.
+exit codes: check: 0 allowed, 1 disallowed, 3 unspecified; explain: 0 success;
+both: 2 usage error (bad option, unreadable file, malformed --header).
 
 offline mode: pass --robots-file / --tdmrep-file / --header / --html-file and
 --offline to evaluate local inputs without any network access.
@@ -100,6 +101,17 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+class _UsageError(Exception):
+    """Invalid command line input; reported via argparse (exit code 2)."""
+
+
+def _read(path: Path, option: str) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise _UsageError(f"{option}: cannot read {str(path)!r}: {exc.strerror or exc}") from None
+
+
 def _gather(args: argparse.Namespace) -> Signals:
     sig = Signals()
     if args.robots_status == "unavailable":
@@ -107,19 +119,19 @@ def _gather(args: argparse.Namespace) -> Signals:
     elif args.robots_status == "unreachable":
         sig.robots = RobotsTxt.unreachable()
     elif args.robots_file:
-        sig.robots = parse_robots(args.robots_file.read_bytes())
+        sig.robots = parse_robots(_read(args.robots_file, "--robots-file"))
     if args.tdmrep_file:
-        sig.tdmrep = parse_tdmrep(args.tdmrep_file.read_bytes())
+        sig.tdmrep = parse_tdmrep(_read(args.tdmrep_file, "--tdmrep-file"))
     if args.header:
         hdrs = []
         for h in args.header:
             name, sep, value = h.partition(":")
             if not sep:
-                raise SystemExit(f"error: --header must look like 'Name: value', got {h!r}")
+                raise _UsageError(f"--header must look like 'Name: value', got {h!r}")
             hdrs.append((name.strip(), value.strip()))
         sig.headers = hdrs
     if args.html_file:
-        sig.html = args.html_file.read_text(encoding="utf-8", errors="replace")
+        sig.html = _read(args.html_file, "--html-file").decode("utf-8", errors="replace")
     if args.offline:
         return sig
 
@@ -150,7 +162,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(exc))
     if not args.url.lower().startswith(("http://", "https://")):
         parser.error("url must be an absolute http(s) URL")
-    signals = _gather(args)
+    try:
+        signals = _gather(args)
+    except _UsageError as exc:
+        parser.error(str(exc))  # exits with EXIT_USAGE (2)
     legacy = not args.no_legacy
     lines: list[str] = []
     if args.command == "check":

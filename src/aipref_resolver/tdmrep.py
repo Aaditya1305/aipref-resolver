@@ -123,13 +123,16 @@ def parse_tdmrep(content: str | bytes) -> TdmRepFile:
     if not isinstance(data, list):
         out.error = "top-level value is not an array"
         return out
-    for i, entry in enumerate(data):
+    for i, entry in enumerate(data, start=1):  # 1-based rule numbers in messages
         if not isinstance(entry, dict):
             out.warnings.append(f"rule #{i}: not an object, ignored")
             continue
         loc = entry.get("location")
-        if not isinstance(loc, str) or not loc:
+        if loc is None:
             out.warnings.append(f"rule #{i}: missing 'location', ignored")
+            continue
+        if not isinstance(loc, str) or not loc:
+            out.warnings.append(f"rule #{i}: invalid 'location' {loc!r} (expected non-empty string), ignored")
             continue
         if "tdm-reservation" not in entry:
             out.warnings.append(f"rule #{i}: missing 'tdm-reservation' (treated as unset)")

@@ -54,21 +54,29 @@ train-ai: DISALLOWED  [most-restrictive] disallowed by: robots.txt Content-Signa
   - robots.txt Content-Signal: disallowed (ai-train)
       line 9, path (all paths), group *: search=yes, ai-input=no, ai-train=no
   - TDMRep tdmrep.json: allowed (tdm-reservation)
-      rule #1 location '/'
+      rule #2 location '/'
 $ echo $?
 1
 ```
 
 Without `--offline` and the file options, robots.txt, tdmrep.json and the page itself are fetched.
 
-- `check URL --purpose P --ua TOKEN [--json]` decides one purpose. Exit code 0 means allowed,
-  1 disallowed, 3 unspecified, and 2 a usage error.
+- `check URL --purpose P --ua TOKEN [--json]` decides one purpose.
 - `explain URL --ua TOKEN [--json]` shows the decision for every purpose and every signal found
   (robots.txt groups and rules, tdmrep.json rules, headers, HTML meta, parse warnings).
 - Offline: `--offline --robots-file robots.txt --tdmrep-file tdmrep.json --header "Content-Usage: train-ai=n" --html-file page.html`.
   You can also pass `--robots-status unavailable|unreachable`.
 - `--no-resource` skips fetching the page itself. Only robots.txt and tdmrep.json are fetched.
 - `--no-legacy` ignores labels from earlier aipref vocab drafts (see below).
+
+Exit codes:
+
+| Code | `check` | `explain` |
+|------|---------|-----------|
+| 0 | allowed | success |
+| 1 | disallowed | - |
+| 2 | usage error: bad option or purpose, non-http(s) URL, unreadable `--robots-file`/`--tdmrep-file`/`--html-file`, malformed `--header` | same |
+| 3 | unspecified | - |
 
 Purposes: `train-ai` (aliases `train-genai`, `ai-train`), `ai-use` (alias `ai-input`), `search`, `crawl`.
 `--ua` is the robots.txt **product token** of your crawler (e.g. `MyBot`), not a full User-Agent header.

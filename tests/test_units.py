@@ -287,3 +287,37 @@ def test_scrapy_middleware_real_scrapy(server: str) -> None:
     with pytest.raises(ScrapyIgnore):
         mw.process_response(req, resp)
     assert req.meta["aipref"]["decision"] == "disallowed"
+
+
+# --- regression tests (v0.1.1) -------------------------------------------------------
+
+
+@pytest.mark.parametrize("option", ["--robots-file", "--tdmrep-file", "--html-file"])
+def test_cli_missing_file_is_usage_error(
+    option: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "does-not-exist"
+    with pytest.raises(SystemExit) as exc:
+        main(["check", "https://example.com/a", "--offline", option, str(missing)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"{option}: cannot read" in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize("command", ["check", "explain"])
+def test_cli_malformed_header_exits_2(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main([command, "https://example.com/a", "--offline", "--header", "no-colon-here"])
+    assert exc.value.code == 2  # not 1, which means "disallowed"
+    assert "--header must look like" in capsys.readouterr().err
+
+
+def test_tdmrep_invalid_location_warning_and_1_based_numbers() -> None:
+    from aipref_resolver import parse_tdmrep
+
+    f = parse_tdmrep('[{"location": 5, "tdm-reservation": 1}, {"tdm-reservation": 1}, {"location": "/"}]')
+    assert f.warnings[0] == "rule #1: invalid 'location' 5 (expected non-empty string), ignored"
+    assert f.warnings[1] == "rule #2: missing 'location', ignored"
+    assert f.rules[0].index == 3
+    v = f.lookup("https://e.com/x")
+    assert v is not None and v.detail == "rule #3 location '/'"

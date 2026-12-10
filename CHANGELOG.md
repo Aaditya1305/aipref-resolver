@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [0.1.1] - 2026-12-10
+
+### Fixed
+- CLI: a missing or unreadable `--robots-file`, `--tdmrep-file` or `--html-file` now prints a clean
+  error and exits 2 instead of a traceback.
+- CLI: a malformed `--header` now exits 2 (usage error) instead of 1, which meant "disallowed".
+  All exit codes are documented in the README and `--help`.
+- TDMRep: a rule whose `location` is not a string now warns "invalid 'location' (expected
+  non-empty string)" instead of "missing 'location'"; rule numbers in messages and `index` are 1-based.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added
