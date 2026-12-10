@@ -1,0 +1,37 @@
+{
+  "description": "/.well-known/tdmrep.json files (raw text) and the tdm-reservation that applies to each URL (0, 1 or null = unset). The first matching rule in sequence wins (TDMRep Section 6.1). 'error' says whether the file as a whole is rejected.",
+  "spec": "W3C TDMRep Community Group Final Report 2024-05-10",
+  "cases": [
+    {"name": "Example 1: opt-out for every file", "file": "[{\"location\": \"/\", \"tdm-reservation\": 1}]", "error": false,
+     "checks": [{"url": "https://provider.com/any/thing", "reservation": 1}]},
+    {"name": "Example 2: three groups", "error": false,
+     "file": "[{\"location\": \"/directory-a/\", \"tdm-reservation\": 1}, {\"location\": \"/directory-b/html/\", \"tdm-reservation\": 1, \"tdm-policy\": \"https://provider.com/policies/policy.json\"}, {\"location\": \"/directory-b/images/*.jpg\", \"tdm-reservation\": 0}]",
+     "checks": [
+       {"url": "https://provider.com/directory-a/doc.pdf", "reservation": 1},
+       {"url": "https://provider.com/directory-b/html/page.html", "reservation": 1, "policy": "https://provider.com/policies/policy.json"},
+       {"url": "https://provider.com/directory-b/images/cat.jpg", "reservation": 0},
+       {"url": "https://provider.com/directory-b/images/cat.png", "reservation": null},
+       {"url": "https://provider.com/elsewhere", "reservation": null}
+     ]},
+    {"name": "first match in sequence wins, not the longest", "error": false,
+     "file": "[{\"location\": \"/\", \"tdm-reservation\": 0}, {\"location\": \"/private/\", \"tdm-reservation\": 1}]",
+     "checks": [{"url": "https://example.com/private/x", "reservation": 0}]},
+    {"name": "invalid reservation values are unset; string '1' is tolerated", "error": false,
+     "file": "[{\"location\": \"/a/\", \"tdm-reservation\": 2}, {\"location\": \"/b/\", \"tdm-reservation\": \"1\"}, {\"location\": \"/c/\", \"tdm-reservation\": true}]",
+     "checks": [
+       {"url": "https://example.com/a/x", "reservation": null},
+       {"url": "https://example.com/b/x", "reservation": 1},
+       {"url": "https://example.com/c/x", "reservation": null}
+     ]},
+    {"name": "$ anchors the end", "error": false,
+     "file": "[{\"location\": \"/only$\", \"tdm-reservation\": 1}]",
+     "checks": [{"url": "https://example.com/only", "reservation": 1}, {"url": "https://example.com/only/more", "reservation": null}]},
+    {"name": "single object instead of array is tolerated", "error": false,
+     "file": "{\"location\": \"/\", \"tdm-reservation\": 1}",
+     "checks": [{"url": "https://example.com/x", "reservation": 1}]},
+    {"name": "invalid JSON", "error": true, "file": "<html>Not found</html>",
+     "checks": [{"url": "https://example.com/x", "reservation": null}]},
+    {"name": "UTF-8 BOM is accepted", "error": false, "file": "﻿[{\"location\": \"/\", \"tdm-reservation\": 1}]",
+     "checks": [{"url": "https://example.com/x", "reservation": 1}]}
+  ]
+}

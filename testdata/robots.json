@@ -1,0 +1,121 @@
+{
+  "description": "robots.txt files with checks. 'crawl' is the RFC 9309 Allow/Disallow result for (url, ua). 'content_usage' / 'content_signal' give, per purpose, the most-restrictive combination of the longest-matching rules of that kind in the selected group(s); omitted purposes are 'unspecified'. Only evaluated when crawl is true.",
+  "cases": [
+    {
+      "name": "attach-05 Figure 2",
+      "robots": "User-Agent: *\nAllow: /\nDisallow: /never/\nContent-Usage: train-ai=n\nContent-Usage: /ai-ok/ train-ai=y\n\nUser-Agent: ExampleBot\nAllow: /\nContent-Usage: train-ai=y\n",
+      "checks": [
+        {"url": "https://example.com/test", "ua": "OtherBot", "crawl": true, "content_usage": {"train-ai": "disallowed"}},
+        {"url": "https://example.com/never/test", "ua": "OtherBot", "crawl": false},
+        {"url": "https://example.com/ai-ok/test", "ua": "OtherBot", "crawl": true, "content_usage": {"train-ai": "allowed"}},
+        {"url": "https://example.com/never/test", "ua": "ExampleBot", "crawl": true, "content_usage": {"train-ai": "allowed"}},
+        {"url": "https://example.com/never/test", "ua": "examplebot", "crawl": true, "content_usage": {"train-ai": "allowed"}}
+      ]
+    },
+    {
+      "name": "same-path conflicting Content-Usage rules combine most-restrictively",
+      "robots": "User-agent: *\nContent-Usage: /docs/ train-ai=y\nContent-Usage: /docs/ train-ai=n, search=y\nContent-Usage: search=n\n",
+      "checks": [
+        {"url": "https://example.com/docs/a", "ua": "Bot", "crawl": true, "content_usage": {"train-ai": "disallowed", "search": "allowed"}},
+        {"url": "https://example.com/other", "ua": "Bot", "crawl": true, "content_usage": {"search": "disallowed"}}
+      ]
+    },
+    {
+      "name": "RFC 9309 Figure 2: groups for the same token are merged",
+      "robots": "user-agent: ExampleBot\ndisallow: /foo\ndisallow: /bar\n\nuser-agent: ExampleBot\ndisallow: /baz\n",
+      "checks": [
+        {"url": "https://example.com/foo", "ua": "ExampleBot", "crawl": false},
+        {"url": "https://example.com/baz/x", "ua": "ExampleBot", "crawl": false},
+        {"url": "https://example.com/qux", "ua": "ExampleBot", "crawl": true}
+      ]
+    },
+    {
+      "name": "RFC 9309 Figure 3: fall back to * group",
+      "robots": "user-agent: *\ndisallow: /foo\ndisallow: /bar\n\nuser-agent: BazBot\ndisallow: /baz\n",
+      "checks": [
+        {"url": "https://example.com/foo", "ua": "ExampleBot", "crawl": false},
+        {"url": "https://example.com/baz", "ua": "ExampleBot", "crawl": true},
+        {"url": "https://example.com/baz", "ua": "BazBot", "crawl": false},
+        {"url": "https://example.com/foo", "ua": "BazBot", "crawl": true}
+      ]
+    },
+    {
+      "name": "multiple user-agent lines share one group",
+      "robots": "User-agent: GPTBot\nUser-agent: CCBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n",
+      "checks": [
+        {"url": "https://example.com/a", "ua": "GPTBot", "crawl": false},
+        {"url": "https://example.com/a", "ua": "ccbot", "crawl": false},
+        {"url": "https://example.com/a", "ua": "Googlebot", "crawl": true}
+      ]
+    },
+    {
+      "name": "longest match, allow wins ties, wildcards and $",
+      "robots": "User-agent: *\nDisallow: /p\nAllow: /p\nDisallow: /a/\nAllow: /a/b\nDisallow: /*.pdf$\nDisallow: /x*/y\n",
+      "checks": [
+        {"url": "https://example.com/page", "ua": "Bot", "crawl": true},
+        {"url": "https://example.com/a/c", "ua": "Bot", "crawl": false},
+        {"url": "https://example.com/a/b/c", "ua": "Bot", "crawl": true},
+        {"url": "https://example.com/doc.pdf", "ua": "Bot", "crawl": false},
+        {"url": "https://example.com/doc.pdf?x=1", "ua": "Bot", "crawl": true},
+        {"url": "https://example.com/x123/y", "ua": "Bot", "crawl": false},
+        {"url": "https://example.com/robots.txt", "ua": "Bot", "crawl": true}
+      ]
+    },
+    {
+      "name": "percent-encoding normalization (RFC 9309 Figure 4)",
+      "robots": "User-agent: *\nDisallow: /foo/bar/%62%61%7A\nDisallow: /café\n",
+      "checks": [
+        {"url": "https://example.com/foo/bar/baz", "ua": "Bot", "crawl": false},
+        {"url": "https://example.com/caf%C3%A9/menu", "ua": "Bot", "crawl": false},
+        {"url": "https://example.com/cafe", "ua": "Bot", "crawl": true}
+      ]
+    },
+    {
+      "name": "user-agent value with version suffix and odd key spacing",
+      "robots": "User-Agent : Googlebot/2.1\nDisallow:/private\n  Disallow : /tmp # comment\n",
+      "checks": [
+        {"url": "https://example.com/private/1", "ua": "Googlebot", "crawl": false},
+        {"url": "https://example.com/tmp", "ua": "Googlebot", "crawl": false},
+        {"url": "https://example.com/private/1", "ua": "Bingbot", "crawl": true}
+      ]
+    },
+    {
+      "name": "empty disallow allows everything; rules outside groups ignored",
+      "robots": "Disallow: /\nContent-Signal: ai-train=no\nUser-agent: *\nDisallow:\n",
+      "checks": [
+        {"url": "https://example.com/anything", "ua": "Bot", "crawl": true}
+      ]
+    },
+    {
+      "name": "Content-Signal (Cloudflare) with and without path",
+      "robots": "User-Agent: *\nContent-Signal: search=yes, ai-train=no\nContent-Signal: /blog/ ai-train=yes, search=yes, ai-input=no\nAllow: /\n",
+      "checks": [
+        {"url": "https://example.com/", "ua": "Bot", "crawl": true, "content_signal": {"search": "allowed", "train-ai": "disallowed"}},
+        {"url": "https://example.com/blog/post", "ua": "Bot", "crawl": true, "content_signal": {"search": "allowed", "train-ai": "allowed", "ai-use": "disallowed"}}
+      ]
+    },
+    {
+      "name": "Content-Signal is tolerant about case and spacing",
+      "robots": "user-agent: *\ncontent-signal:  AI-Train = No ,Search=YES, ai-input=maybe\n",
+      "checks": [
+        {"url": "https://example.com/x", "ua": "Bot", "crawl": true, "content_signal": {"search": "allowed", "train-ai": "disallowed"}}
+      ]
+    },
+    {
+      "name": "preferences in * group do not apply to a crawler with its own group",
+      "robots": "User-agent: *\nContent-Usage: train-ai=n\nContent-Signal: ai-train=no\n\nUser-agent: FriendlyBot\nAllow: /\n",
+      "checks": [
+        {"url": "https://example.com/x", "ua": "FriendlyBot", "crawl": true},
+        {"url": "https://example.com/x", "ua": "OtherBot", "crawl": true, "content_usage": {"train-ai": "disallowed"}, "content_signal": {"train-ai": "disallowed"}}
+      ]
+    },
+    {
+      "name": "Content-Usage value with '#' comment and CRLF line endings",
+      "robots": "User-agent: *\r\nContent-Usage: /a/ train-ai=n, ai-use=n # no AI\r\nContent-Usage: search=y\r\n",
+      "checks": [
+        {"url": "https://example.com/a/1", "ua": "Bot", "crawl": true, "content_usage": {"train-ai": "disallowed", "ai-use": "disallowed"}},
+        {"url": "https://example.com/b", "ua": "Bot", "crawl": true, "content_usage": {"search": "allowed"}}
+      ]
+    }
+  ]
+}
