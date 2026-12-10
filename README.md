@@ -1,7 +1,12 @@
 # aipref-resolver
 
 [![CI](https://github.com/Xeltic69/aipref-resolver/actions/workflows/ci.yml/badge.svg)](https://github.com/Xeltic69/aipref-resolver/actions/workflows/ci.yml)
-Status: **alpha** (v0.3.0). The specs it implements are still drafts and change often.
+[![Release](https://img.shields.io/github/v/release/Xeltic69/aipref-resolver?sort=semver)](https://github.com/Xeltic69/aipref-resolver/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Language](https://img.shields.io/github/languages/top/Xeltic69/aipref-resolver)
+[![Last commit](https://img.shields.io/github/last-commit/Xeltic69/aipref-resolver)](https://github.com/Xeltic69/aipref-resolver/commits/main)
+
+Status: **alpha**. The specs it implements are still drafts and change often.
 
 **aipref-resolver** answers one question: *may crawler `UA` use this URL for purpose `P`*
 (AI training, AI input such as RAG, search, or plain crawling)? It reads every machine-readable
