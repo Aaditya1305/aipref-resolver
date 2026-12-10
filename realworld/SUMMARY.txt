@@ -1,0 +1,15 @@
+Survey date: 2026-12-10T01:48:27+00:00, 42 sites
+robots.txt: {'parsed': 39, 'unavailable': 3}
+Content-Usage (aipref) rules: 0 sites
+Content-Usage parse errors: 0 rules
+Content-Signal rules: 3 sites
+tdmrep.json valid: 6 sites (present but invalid: 1)
+robots.txt with unknown keys: 4 sites
+robots.txt with non-robots content (HTML page or lines without ':'): 2 sites
+most common unknown keys: [('license', 2), ('`failed to load script', 2), ('console.error(', 2), ('content="default-src ', 2), ('display', 2), ('font-family', 2), ('font-size', 2), ('margin-left', 2)]
+train-ai at '/' for *: {'unspecified': 30, 'disallowed': 12}
+train-ai at '/' for GPTBot: {'disallowed': 22, 'unspecified': 20}
+train-ai at '/' for CCBot: {'disallowed': 32, 'unspecified': 10}
+train-ai at '/' for Google-Extended: {'disallowed': 23, 'unspecified': 19}
+train-ai at '/' for ClaudeBot: {'disallowed': 33, 'unspecified': 9}
+train-ai at '/' for PerplexityBot: {'disallowed': 28, 'unspecified': 14}
