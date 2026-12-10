@@ -1,7 +1,7 @@
 # aipref-resolver
 
 [![CI](https://github.com/Xeltic69/aipref-resolver/actions/workflows/ci.yml/badge.svg)](https://github.com/Xeltic69/aipref-resolver/actions/workflows/ci.yml)
-Status: **alpha** (v0.1.0). The specs it implements are still drafts and change often.
+Status: **alpha** (v0.2.0). The specs it implements are still drafts and change often.
 
 **aipref-resolver** answers one question: *may crawler `UA` use this URL for purpose `P`*
 (AI training, AI input such as RAG, search, or plain crawling)? It reads every machine-readable
@@ -67,6 +67,11 @@ Without `--offline` and the file options, robots.txt, tdmrep.json and the page i
 - Offline: `--offline --robots-file robots.txt --tdmrep-file tdmrep.json --header "Content-Usage: train-ai=n" --html-file page.html`.
   You can also pass `--robots-status unavailable|unreachable`.
 - `--no-resource` skips fetching the page itself. Only robots.txt and tdmrep.json are fetched.
+- `batch FILE [--purpose P] [--ua TOKEN] [--json] [--fail-on disallowed|unspecified]` checks many URLs
+  (one per line, `-` reads stdin). robots.txt and tdmrep.json are fetched once per origin, so auditing a
+  crawl frontier costs one request per site plus (unless `--no-resource`) one per URL; use `--delay`
+  to space those out. Output is `DECISION<TAB>url<TAB>rule` per line, or JSON Lines with `--json`; the
+  summary goes to stderr.
 - `--no-legacy` ignores labels from earlier aipref vocab drafts (see below).
 
 Exit codes:
@@ -75,8 +80,10 @@ Exit codes:
 |------|---------|-----------|
 | 0 | allowed | success |
 | 1 | disallowed | - |
-| 2 | usage error: bad option or purpose, non-http(s) URL, unreadable `--robots-file`/`--tdmrep-file`/`--html-file`, malformed `--header` | same |
+| 2 | usage error: bad option or purpose, non-http(s) URL, unreadable `--robots-file`/`--tdmrep-file`/`--html-file`/batch file, malformed `--header` | same (`batch`: also any invalid URL line) |
 | 3 | unspecified | - |
+
+`batch` exits 0 when done, unless `--fail-on` is set and a URL has that decision (1 for disallowed, 3 for unspecified).
 
 Purposes: `train-ai` (aliases `train-genai`, `ai-train`), `ai-use` (alias `ai-input`), `search`, `crawl`.
 `--ua` is the robots.txt **product token** of your crawler (e.g. `MyBot`), not a full User-Agent header.
@@ -202,7 +209,7 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
 
 ## Tested against
 
-The unit tests and 98 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
+The unit tests, seeded fuzz tests (random and mutated input must never crash a parser) and 98 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
 (Python 3.10 and 3.13). Many vectors come straight from spec examples (attach-05 Figure 2, vocab-08
 Sections 6 and 6.5, RFC 9309 Figures 2 to 4, and TDMRep Examples 1 and 2).
 

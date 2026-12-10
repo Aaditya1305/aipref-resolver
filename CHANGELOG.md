@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [0.2.0] - 2026-12-10
+
+### Added
+- CLI `aipref-resolver batch FILE|-`: check a list of URLs (one per line, `#` comments allowed, `-` for
+  stdin) with one shared robots.txt / tdmrep.json cache per origin. Prints `DECISION<TAB>url<TAB>rule`
+  or JSON Lines (`--json`), a summary on stderr, `--fail-on disallowed|unspecified` for CI use,
+  `--no-resource` and `--delay`. Invalid lines are reported and make the exit code 2.
+- Seeded fuzz tests (`tests/test_fuzz.py`): random bytes, grammar token soups and mutations of the
+  shared test vectors are fed to every parser and to `resolve`/`explain`. They must never raise
+  (the RFC 9651 parser may only raise `SFVParseError`). No crashes were found.
+
 ## [0.1.1] - 2026-12-10
 
 ### Fixed

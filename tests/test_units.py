@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import sys
 import threading
 from collections.abc import Iterator
 from decimal import Decimal
@@ -217,6 +219,59 @@ def test_cli_online(server: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert "crawl-disallowed" in capsys.readouterr().out
     assert main(["check", server + "/page", "--ua", "MyBot", "-p", "search", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["decision"] == "allowed"
+
+
+def test_cli_batch_shares_cache_and_reports(
+    server: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    urls = tmp_path / "urls.txt"
+    lines = ["# comment", "", f"{server}/page", f"{server}/private/x", f"{server}/other"]
+    urls.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert main(["batch", str(urls), "--ua", "MyBot", "-p", "search", "--json"]) == 0
+    cap = capsys.readouterr()
+    rows = [json.loads(line) for line in cap.out.splitlines()]
+    assert [r["url"].removeprefix(server) for r in rows] == ["/page", "/private/x", "/other"]
+    assert [r["decision"] for r in rows] == ["allowed", "disallowed", "unspecified"]
+    assert rows[1]["rule"] == "crawl-disallowed"
+    assert "allowed 1, disallowed 1, unspecified 1, invalid 0" in cap.err
+    assert _Handler.hits.count("/robots.txt") == 1  # one fetch for three URLs
+    assert _Handler.hits.count("/.well-known/tdmrep.json") == 1
+    assert "/private/x" not in _Handler.hits  # robots.txt forbids it, so it is never fetched
+
+    # --fail-on maps to the check exit codes; --no-resource skips the pages themselves.
+    assert main(["batch", str(urls), "-p", "search", "--fail-on", "disallowed", "--no-resource"]) == 1
+    capsys.readouterr()
+    assert main(["batch", str(urls), "-p", "search", "--fail-on", "unspecified"]) == 3
+    assert capsys.readouterr().out.splitlines()[0].startswith("ALLOWED\t")
+
+
+def test_cli_batch_invalid_lines_and_errors(
+    server: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    urls = tmp_path / "urls.txt"
+    urls.write_text(f"ftp://x/y\nnot a url\n{server}/page\n", encoding="utf-8")
+    assert main(["batch", str(urls), "--json", "--no-resource", "-p", "search"]) == 2
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert "error" in rows[0] and "error" in rows[1]
+    assert rows[2]["decision"] == "unspecified"  # no resource fetched, so no Content-Usage seen
+    with pytest.raises(SystemExit) as exc:
+        main(["batch", str(tmp_path / "missing.txt")])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        main(["batch", str(urls), "-p", "bogus"])
+    assert exc.value.code == 2
+    capsys.readouterr()
+
+
+def test_cli_batch_stdin(
+    server: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class _In:
+        buffer = io.BytesIO(f"{server}/private/y\n".encode())
+
+    monkeypatch.setattr(sys, "stdin", _In())
+    assert main(["batch", "-", "--ua", "MyBot", "--fail-on", "disallowed"]) == 1
+    assert capsys.readouterr().out.startswith("DISALLOWED\t")
 
 
 # --- Scrapy middleware -----------------------------------------------------------

@@ -1,10 +1,11 @@
-"""Command line interface: ``aipref-resolver check|explain``."""
+"""Command line interface: ``aipref-resolver check|explain|batch``."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -27,7 +28,8 @@ purposes:
   crawl      only ask whether robots.txt allows fetching
 
 exit codes: check: 0 allowed, 1 disallowed, 3 unspecified; explain: 0 success;
-both: 2 usage error (bad option, unreadable file, malformed --header).
+batch: 0 done (or nothing matched --fail-on), 1 / 3 as --fail-on says, 2 usage error or
+invalid URL line; all commands: 2 usage error (bad option, unreadable file, malformed --header).
 
 offline mode: pass --robots-file / --tdmrep-file / --header / --html-file and
 --offline to evaluate local inputs without any network access.
@@ -98,6 +100,41 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     common(e)
+    b = sub.add_parser(
+        "batch",
+        help="check many URLs (one per line) sharing one robots.txt / tdmrep.json cache",
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    b.add_argument(
+        "file",
+        type=Path,
+        help="text file with one absolute http(s) URL per line ('-' for stdin; blank lines and "
+        "lines starting with '#' are skipped)",
+    )
+    b.add_argument("--purpose", "-p", default="train-ai", help="purpose to check (default: train-ai)")
+    b.add_argument("--ua", default="*", metavar="TOKEN", help="robots.txt product token (default: *)")
+    b.add_argument("--json", action="store_true", help="print one JSON object per line (JSON Lines)")
+    b.add_argument(
+        "--no-resource",
+        action="store_true",
+        help="do not fetch the URLs themselves (only robots.txt and tdmrep.json, once per origin)",
+    )
+    b.add_argument("--no-legacy", action="store_true", help="ignore labels from earlier aipref vocab drafts")
+    b.add_argument("--timeout", type=float, default=10.0, help="network timeout in seconds")
+    b.add_argument(
+        "--delay",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="sleep this long before each fetch of a URL itself (default: 0)",
+    )
+    b.add_argument(
+        "--fail-on",
+        choices=["never", "disallowed", "unspecified"],
+        default="never",
+        help="exit 1 (disallowed) or 3 (unspecified) if any URL has that decision (default: never)",
+    )
     return p
 
 
@@ -149,6 +186,58 @@ def _gather(args: argparse.Namespace) -> Signals:
     return sig
 
 
+def _read_urls(path: Path) -> list[tuple[int, str]]:
+    """Return ``(line number, text)`` for every non-blank, non-comment line."""
+    raw = sys.stdin.buffer.read() if str(path) == "-" else _read(path, "file")
+    text = raw.decode("utf-8-sig", errors="replace")
+    return [
+        (n, line.strip())
+        for n, line in enumerate(text.splitlines(), 1)
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+def _batch(args: argparse.Namespace, purpose: Purpose, entries: list[tuple[int, str]]) -> int:
+    from .fetch import Fetcher  # imported lazily: the core stays network-free
+
+    f = Fetcher(timeout=args.timeout)
+    legacy = not args.no_legacy
+    counts: dict[str, int] = {"allowed": 0, "disallowed": 0, "unspecified": 0, "invalid": 0}
+    for n, url in entries:
+        if not url.lower().startswith(("http://", "https://")):
+            counts["invalid"] += 1
+            err = f"line {n}: not an absolute http(s) URL"
+            print(json.dumps({"url": url, "error": err}) if args.json else f"INVALID\t{url}\t{err}")
+            continue
+        try:
+            sig = Signals(robots=f.robots(url), tdmrep=f.tdmrep(url))
+            if not args.no_resource and sig.robots is not None and sig.robots.crawl(url, args.ua).allowed:
+                if args.delay > 0:
+                    time.sleep(args.delay)
+                sig.headers, sig.html, _ = f.resource(url)
+        except ValueError as exc:  # e.g. a URL without host name
+            counts["invalid"] += 1
+            print(json.dumps({"url": url, "error": str(exc)}) if args.json else f"INVALID\t{url}\t{exc}")
+            continue
+        d = resolve(url, args.ua, purpose, sig, legacy_vocab=legacy)
+        counts[d.decision.value] += 1
+        if args.json:
+            print(json.dumps({"url": url, **d.to_dict()}))
+        else:
+            print(f"{d.decision.value.upper()}\t{url}\t{d.rule}")
+    print(
+        "summary: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" ({purpose.value})",
+        file=sys.stderr,
+    )
+    if counts["invalid"]:
+        return EXIT_USAGE
+    if args.fail_on == "disallowed" and counts["disallowed"]:
+        return EXIT_DISALLOWED
+    if args.fail_on == "unspecified" and counts["unspecified"]:
+        return EXIT_UNSPECIFIED
+    return 0
+
+
 def _print_decision(d: dict[str, object], out: list[str]) -> None:
     out.append(f"{d['purpose']}: {str(d['decision']).upper()}  [{d['rule']}] {d['reason']}")
 
@@ -157,9 +246,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
-        purpose = Purpose.parse(args.purpose) if args.command == "check" else None
+        purpose = Purpose.parse(args.purpose) if args.command in ("check", "batch") else None
     except ValueError as exc:
         parser.error(str(exc))
+    if args.command == "batch":
+        assert purpose is not None
+        try:
+            entries = _read_urls(args.file)
+        except _UsageError as exc:
+            parser.error(str(exc))
+        return _batch(args, purpose, entries)
     if not args.url.lower().startswith(("http://", "https://")):
         parser.error("url must be an absolute http(s) URL")
     try:

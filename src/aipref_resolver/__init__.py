@@ -8,7 +8,7 @@ for an optional stdlib fetcher.
 
 from __future__ import annotations
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 from .resolve import DEFAULT_TDM_PURPOSES, Decision, Signal, Signals, explain, resolve
 from .robots import RobotsStatus, RobotsTxt, parse_content_signal, parse_robots
