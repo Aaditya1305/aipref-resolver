@@ -8,10 +8,12 @@ for an optional stdlib fetcher.
 
 from __future__ import annotations
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 from .resolve import DEFAULT_TDM_PURPOSES, Decision, Signal, Signals, explain, resolve
 from .robots import RobotsStatus, RobotsTxt, parse_content_signal, parse_robots
+from .tdmdoc import TdmDocument, parse_document
+from .tdmpolicy import TdmPolicy, parse_tdm_policy
 from .tdmrep import TDMREP_VERSION, TdmRepFile, parse_tdmrep
 from .vocab import (
     ATTACH_REVISION,
@@ -35,11 +37,15 @@ __all__ = [
     "RobotsTxt",
     "Signal",
     "Signals",
+    "TdmDocument",
+    "TdmPolicy",
     "TdmRepFile",
     "UsageStatement",
     "explain",
     "parse_content_signal",
+    "parse_document",
     "parse_robots",
+    "parse_tdm_policy",
     "parse_tdmrep",
     "parse_usage_statement",
     "resolve",

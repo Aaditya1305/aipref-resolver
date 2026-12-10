@@ -97,3 +97,40 @@ def test_resolve(case: dict[str, Any]) -> None:
     d = resolve(case["url"], case["ua"], case["purpose"], _signals(case["inputs"]))
     assert d.decision.value == case["expected"]["decision"], d.to_dict()
     assert d.rule == case["expected"]["rule"], d.to_dict()
+
+
+@pytest.mark.parametrize("case", _load("documents.json"), ids=lambda c: c["name"])
+def test_documents(case: dict[str, Any]) -> None:
+    from aipref_resolver import parse_document
+
+    data = (TESTDATA / "documents" / case["file"]).read_bytes()
+    if case.get("truncate"):
+        data = data[: -case["truncate"]]
+    doc = parse_document(data)
+    assert doc.format == case["format"]
+    assert (doc.value is not None) is case["present"], doc.warnings
+    if doc.value is not None:
+        assert doc.value.reservation == case["reservation"]
+        assert doc.value.policy == case["policy"]
+    if "warning" in case:
+        assert any(case["warning"] in w for w in doc.warnings), doc.warnings
+
+
+@pytest.mark.parametrize("case", _load("tdm_policy.json"), ids=lambda c: c["name"])
+def test_tdm_policy(case: dict[str, Any]) -> None:
+    from aipref_resolver import parse_tdm_policy
+
+    pol = parse_tdm_policy(case["raw"] if "raw" in case else json.dumps(case["policy"]))
+    assert (pol.error is not None) is case["error"]
+    if case["error"]:
+        return
+    assert len(pol.warnings) == case["warnings"], pol.warnings
+    got = [p.to_dict() for p in pol.permissions]
+    for g, want in zip(got, case["permissions"], strict=True):
+        assert g["action"] == want["action"]
+        assert g["target"] == want.get("target")
+        assert g["duties"] == want["duties"]
+        assert g["purposes"] == want["purposes"]
+        if "constraints" in want:
+            assert g["constraints"] == want["constraints"]
+    assert pol.contact == case["contact"]

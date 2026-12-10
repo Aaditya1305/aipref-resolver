@@ -3,6 +3,29 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [0.3.0] - 2026-12-10
+
+### Added
+- TDMRep metadata in EPUB 2, EPUB 3 and PDF files (TDMRep Sections 6.4, 6.5, 6.6): new
+  `parse_document()` / `TdmDocument` (`aipref_resolver.tdmdoc`). Per Section 6.7 these values supersede
+  tdmrep.json, the HTTP header and HTML `<meta>`. Handles the EPUB 3 `package/@prefix` mapping, both TDMRep
+  namespace spellings, XMP element and attribute forms, `FlateDecode` metadata streams, PDF incremental
+  updates and truncated EPUBs (read from the local file headers). `Signals.document` carries the result.
+- The fetcher reads EPUB/PDF responses up to 16 MiB (`Fetcher(max_document_bytes=...)`) and parses them;
+  the Scrapy middleware parses EPUB/PDF responses too. CLI: `--document-file`.
+- TDM Policy support (TDMRep Section 7): `parse_tdm_policy()` / `TdmPolicy` validate the ODRL Offer
+  (context, uid, type, profile, assigner vCard, permissions, `tdm:mine`, `obtainConsent` / `compensate`
+  duties, `tdm:research` / `tdm:non-research` constraints) and summarise it. `Fetcher.policy()`,
+  `Fetcher.fill_policies()`, `Fetcher.signals(fetch_policy=True)`, `Signals.policies` and
+  `tdm_policy_urls()`. CLI: `--fetch-policy` (check, explain, batch) and `--policy-file`. The summary is
+  shown next to the TDMRep signal and in `explain`; a policy never changes the decision.
+- Shared vectors `testdata/documents.json` (+ 14 generated EPUB/PDF files, `scripts/make_document_vectors.py`)
+  and `testdata/tdm_policy.json`; fuzz tests for the new parsers.
+
+### Fixed
+- A robots.txt cut at the 500 KiB limit by the fetcher now carries the "truncated" warning (the fetcher
+  read exactly the limit, so the parser never noticed).
+
 ## [0.2.1] - 2026-12-10
 
 ### Fixed

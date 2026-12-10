@@ -11,22 +11,44 @@ import http.client
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from email.message import Message
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from . import __version__
-from .resolve import Signals
+from .resolve import Signals, tdm_policy_urls
 from .robots import MAX_ROBOTS_BYTES, RobotsTxt, parse_robots
+from .tdmdoc import parse_document, sniff_format
+from .tdmpolicy import TdmPolicy, parse_tdm_policy
 from .tdmrep import TdmRepFile, parse_tdmrep
 
-__all__ = ["Fetcher", "FetchResult", "DEFAULT_HTTP_USER_AGENT", "origin_of", "url_problem"]
+__all__ = [
+    "Fetcher",
+    "FetchResult",
+    "DEFAULT_HTTP_USER_AGENT",
+    "DEFAULT_MAX_DOCUMENT_BYTES",
+    "origin_of",
+    "url_problem",
+]
 
 #: Generic HTTP User-Agent. It is *not* the robots.txt product token.
 DEFAULT_HTTP_USER_AGENT = f"aipref-resolver/{__version__} (+https://github.com/Xeltic69/aipref-resolver)"
 
 _MAX_RESOURCE_BYTES = 1024 * 1024
 _MAX_TDMREP_BYTES = 512 * 1024
+_MAX_POLICY_BYTES = 512 * 1024
+#: Default read limit for EPUB and PDF resources (their metadata can sit anywhere in the file).
+DEFAULT_MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
+
+
+def _is_document(ctype: str, url: str) -> bool:
+    """EPUB or PDF by Content-Type, or by file extension when the type is generic."""
+    ct = ctype.split(";")[0].strip().lower()
+    if ct in ("application/pdf", "application/x-pdf", "application/epub+zip"):
+        return True
+    path = urlsplit(url).path.lower()
+    return ct in ("", "application/octet-stream", "binary/octet-stream") and path.endswith((".pdf", ".epub"))
 
 
 def origin_of(url: str) -> str:
@@ -86,6 +108,8 @@ class FetchResult:
     headers: list[tuple[str, str]]
     body: bytes
     error: str | None = None
+    #: The body was cut at the read limit.
+    truncated: bool = False
 
 
 class Fetcher:
@@ -103,6 +127,9 @@ class Fetcher:
     delay:
         Minimum number of seconds between the start of two network requests
         (robots.txt, tdmrep.json and resources alike). 0 disables it.
+    max_document_bytes:
+        Read limit for EPUB and PDF resources, whose embedded TDMRep metadata
+        (Sections 6.4 to 6.6) is read. Other resources are read up to 1 MiB.
     """
 
     def __init__(
@@ -111,6 +138,7 @@ class Fetcher:
         timeout: float = 10.0,
         cache_ttl: float = 24 * 3600,
         delay: float = 0.0,
+        max_document_bytes: int = DEFAULT_MAX_DOCUMENT_BYTES,
     ) -> None:
         self.http_user_agent = http_user_agent
         self.timeout = timeout
@@ -118,11 +146,16 @@ class Fetcher:
         self.delay = delay
         self._last_request: float | None = None
         self._robots: dict[str, tuple[float, RobotsTxt]] = {}
+        self.max_document_bytes = max_document_bytes
         self._tdmrep: dict[str, tuple[float, TdmRepFile | None]] = {}
+        self._policies: dict[str, tuple[float, TdmPolicy]] = {}
 
     # -- low level -----------------------------------------------------------
-    def get(self, url: str, max_bytes: int, method: str = "GET") -> FetchResult:
-        """Perform one request; never raises for HTTP or network errors."""
+    def get(self, url: str, max_bytes: int | Callable[[str, str], int], method: str = "GET") -> FetchResult:
+        """Perform one request; never raises for HTTP or network errors.
+
+        ``max_bytes`` may be a callable ``(content_type, final_url) -> limit``.
+        """
         problem = url_problem(url)
         if problem:
             return FetchResult(url, 0, [], b"", f"ValueError: {problem}")
@@ -136,8 +169,16 @@ class Fetcher:
                 _ascii_url(url), method=method, headers={"User-Agent": self.http_user_agent}
             )
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = resp.read(max_bytes) if method != "HEAD" else b""
-                return FetchResult(resp.geturl(), resp.status, list(resp.headers.items()), body)
+                limit = (
+                    max_bytes(resp.headers.get("Content-Type", ""), resp.geturl())
+                    if callable(max_bytes)
+                    else max_bytes
+                )
+                body = resp.read(limit + 1) if method != "HEAD" else b""
+                truncated = len(body) > limit
+                return FetchResult(
+                    resp.geturl(), resp.status, list(resp.headers.items()), body[:limit], truncated=truncated
+                )
         except urllib.error.HTTPError as exc:
             hdrs = list(exc.headers.items()) if isinstance(exc.headers, Message) else []
             return FetchResult(url, exc.code, hdrs, b"", f"HTTP {exc.code}")
@@ -160,6 +201,8 @@ class Fetcher:
         if 200 <= res.status < 300:
             robots = parse_robots(res.body)
             robots.http_status = res.status
+            if res.truncated:
+                robots.warnings.append(f"file larger than {MAX_ROBOTS_BYTES} bytes; truncated (RFC 9309 2.5)")
         elif 400 <= res.status < 500 and res.status != 429:
             robots = RobotsTxt.unavailable(res.status)
             if res.status not in (404, 410):
@@ -187,19 +230,55 @@ class Fetcher:
         self._tdmrep[origin] = (time.monotonic(), tdm)
         return tdm
 
+    def policy(self, policy_url: str) -> TdmPolicy:
+        """Return the (cached) TDM Policy at ``policy_url`` (TDMRep Section 7)."""
+        hit = self._policies.get(policy_url)
+        if hit and time.monotonic() - hit[0] < self.cache_ttl:
+            return hit[1]
+        res = self.get(policy_url, _MAX_POLICY_BYTES)
+        if 200 <= res.status < 300:
+            pol = parse_tdm_policy(res.body)
+            if res.truncated:
+                pol.warnings.append("policy document truncated at 512 KiB")
+        else:
+            pol = TdmPolicy(error=f"not fetched: {res.error or f'HTTP {res.status}'}")
+        self._policies[policy_url] = (time.monotonic(), pol)
+        return pol
+
+    def fill_policies(self, url: str, sig: Signals) -> None:
+        """Fetch the TDM Policy of the effective TDMRep layer into ``sig.policies``.
+
+        A relative policy reference is resolved against ``url``.
+        """
+        for ref in tdm_policy_urls(url, sig):
+            if ref in sig.policies:
+                continue
+            absolute = urljoin(url, ref)
+            if url_problem(absolute):
+                sig.policies[ref] = TdmPolicy(error=f"not an absolute http(s) URL: {ref!r}")
+            else:
+                sig.policies[ref] = self.policy(absolute)
+
     def resource(self, url: str) -> tuple[list[tuple[str, str]], str | None, int]:
         """GET the resource; return (headers, html text or None, status). Status 0 = not fetched."""
-        headers, html, status, _ = self._resource(url)
+        headers, html, status, _, _ = self._resource(url)
         return headers, html, status
 
     def fill_resource(self, url: str, sig: Signals) -> None:
         """Fetch the resource into ``sig``; a failed fetch is recorded as a warning, not hidden."""
-        sig.headers, sig.html, status, error = self._resource(url)
+        sig.headers, sig.html, status, error, res = self._resource(url)
         if status == 0:
             sig.warnings.append(f"resource was not fetched, so its headers and HTML are unknown: {error}")
+            return
+        ctype = next((v for k, v in res.headers if k.lower() == "content-type"), "")
+        if res.body and (_is_document(ctype, res.url) or sniff_format(res.body) == "pdf"):
+            sig.document = parse_document(res.body, truncated=res.truncated)
 
-    def _resource(self, url: str) -> tuple[list[tuple[str, str]], str | None, int, str | None]:
-        res = self.get(url, _MAX_RESOURCE_BYTES)
+    def _limit(self, ctype: str, url: str) -> int:
+        return self.max_document_bytes if _is_document(ctype, url) else _MAX_RESOURCE_BYTES
+
+    def _resource(self, url: str) -> tuple[list[tuple[str, str]], str | None, int, str | None, FetchResult]:
+        res = self.get(url, self._limit)
         html: str | None = None
         ctype = next((v for k, v in res.headers if k.lower() == "content-type"), "")
         if res.body and "html" in ctype.lower():
@@ -210,17 +289,22 @@ class Fetcher:
                 html = res.body.decode(charset, errors="replace")
             except LookupError:
                 html = res.body.decode("utf-8", errors="replace")
-        return res.headers, html, res.status, res.error
+        return res.headers, html, res.status, res.error, res
 
-    def signals(self, url: str, fetch_resource: bool = True, product_token: str = "*") -> Signals:
+    def signals(
+        self, url: str, fetch_resource: bool = True, product_token: str = "*", fetch_policy: bool = False
+    ) -> Signals:
         """Collect all signals for ``url``.
 
         The resource itself is fetched only if ``fetch_resource`` is true *and*
-        robots.txt allows ``product_token`` to crawl it.
+        robots.txt allows ``product_token`` to crawl it. With ``fetch_policy``
+        the TDM Policy of the effective TDMRep layer is fetched too.
         """
         robots = self.robots(url)
         tdm = self.tdmrep(url)
         sig = Signals(robots=robots, tdmrep=tdm)
         if fetch_resource and robots.crawl(url, product_token).allowed:
             self.fill_resource(url, sig)
+        if fetch_policy:
+            self.fill_policies(url, sig)
         return sig

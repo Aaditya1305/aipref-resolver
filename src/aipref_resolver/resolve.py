@@ -8,8 +8,8 @@ Precedence, in order (see README "Precedence"):
 2. **Most specific within a source.** robots.txt: the group for the product
    token beats ``*``; among Content-Usage / Content-Signal rules the longest
    matching path wins, equal-length rules are combined most-restrictively.
-   TDMRep: tdmrep.json < ``tdm-reservation`` header < HTML ``<meta>``
-   (later layers supersede, TDMRep Section 6.7).
+   TDMRep: tdmrep.json < ``tdm-reservation`` header < HTML ``<meta>`` <
+   EPUB/PDF metadata (later layers supersede, TDMRep Section 6.7).
 3. **Most restrictive across sources** (vocab-08 Section 5.1): any
    ``disallowed`` wins, else any ``allowed``, else ``unspecified``.
 """
@@ -20,6 +20,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from .robots import RobotsStatus, RobotsTxt
+from .tdmdoc import TdmDocument
+from .tdmpolicy import TdmPolicy
 from .tdmrep import TdmRepFile, TdmValue, tdm_from_headers, tdm_from_html
 from .vocab import Pref, Purpose, combine, parse_usage_statement
 
@@ -30,6 +32,7 @@ __all__ = [
     "resolve",
     "explain",
     "normalize_headers",
+    "tdm_policy_urls",
     "DEFAULT_TDM_PURPOSES",
 ]
 
@@ -59,6 +62,10 @@ class Signals:
     tdmrep: TdmRepFile | None = None
     headers: HeaderInput | None = None
     html: str | None = None
+    #: TDMRep metadata of an EPUB or PDF resource (see :func:`aipref_resolver.tdmdoc.parse_document`).
+    document: TdmDocument | None = None
+    #: Parsed TDM Policies by URL (TDMRep Section 7); shown next to the signal, never change the decision.
+    policies: dict[str, TdmPolicy] = field(default_factory=dict)
     #: Notes from whoever gathered the signals (e.g. "resource fetch failed"); copied into the decision.
     warnings: list[str] = field(default_factory=list)
 
@@ -138,6 +145,8 @@ def _tdm_chain(url: str, signals: Signals, headers: dict[str, str]) -> tuple[Tdm
         mv = tdm_from_html(signals.html)
         if mv is not None:
             layers.append(mv)
+    if signals.document is not None and signals.document.value is not None:
+        layers.append(signals.document.value)
     effective: TdmValue | None = None
     for layer in layers:
         if layer.reservation is not None:  # invalid values count as absent
@@ -249,6 +258,8 @@ def resolve(
         warnings += signals.tdmrep.warnings
         if signals.tdmrep.error:
             warnings.append(f"tdmrep.json: {signals.tdmrep.error}")
+    if signals.document is not None:
+        warnings += [f"{signals.document.format or 'document'}: {m}" for m in signals.document.warnings]
     for layer in tdm_layers:
         applies = purpose in tdm_set and layer is tdm_effective
         if applies and layer.reservation == 1:
@@ -260,6 +271,10 @@ def resolve(
         note = layer.detail
         if layer.policy:
             note += f"; tdm-policy {layer.policy}"
+            pol = signals.policies.get(layer.policy)
+            if pol is not None and layer is tdm_effective:
+                note += f" ({pol.summary()})"
+                warnings += [f"tdm-policy {layer.policy}: {m}" for m in pol.warnings]
         if layer is not tdm_effective and layer.reservation is not None:
             note += " (superseded)"
         elif purpose not in tdm_set:
@@ -280,6 +295,15 @@ def resolve(
     return Decision(url, user_agent, purpose, result, rule, reason, found, warnings)
 
 
+def tdm_policy_urls(url: str, signals: Signals) -> list[str]:
+    """Return the ``tdm-policy`` URL of the effective TDMRep layer (empty if none).
+
+    Use it to decide which policy to fetch into :attr:`Signals.policies`.
+    """
+    effective, _ = _tdm_chain(url, signals, normalize_headers(signals.headers))
+    return [effective.policy] if effective is not None and effective.policy else []
+
+
 def explain(url: str, user_agent: str, signals: Signals, **kwargs: object) -> dict[str, object]:
     """Resolve every purpose and dump all raw signal sources (for humans/debugging)."""
     decisions = {
@@ -298,4 +322,8 @@ def explain(url: str, user_agent: str, signals: Signals, **kwargs: object) -> di
     if signals.html is not None:
         mv = tdm_from_html(signals.html)
         raw["html"] = mv.to_dict() if mv else {}
+    if signals.document is not None:
+        raw["document"] = signals.document.to_dict()
+    if signals.policies:
+        raw["tdm-policy"] = {u: p.to_dict() for u, p in signals.policies.items()}
     return {"url": url, "user_agent": user_agent, "decisions": decisions, "sources": raw}

@@ -12,8 +12,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import ATTACH_REVISION, TDMREP_VERSION, VOCAB_REVISION, __version__
-from .resolve import Signals, explain, resolve
+from .resolve import Signals, explain, resolve, tdm_policy_urls
 from .robots import RobotsTxt, parse_robots
+from .tdmdoc import parse_document
+from .tdmpolicy import TdmPolicy, parse_tdm_policy
 from .tdmrep import parse_tdmrep
 from .vocab import Pref, Purpose
 
@@ -34,8 +36,13 @@ batch: 0 done (or nothing matched --fail-on), 1 / 3 as --fail-on says, 2 usage e
 invalid URL line (2 wins over --fail-on, so read the stdout rows or fix the list first);
 all commands: 2 usage error (bad option, unreadable file, malformed --header).
 
-offline mode: pass --robots-file / --tdmrep-file / --header / --html-file and
---offline to evaluate local inputs without any network access.
+offline mode: pass --robots-file / --tdmrep-file / --header / --html-file /
+--document-file / --policy-file and --offline to evaluate local inputs without
+any network access.
+
+TDMRep: EPUB and PDF resources are read for embedded tdm:reservation metadata.
+A TDM Policy (--fetch-policy / --policy-file) is summarised next to the signal;
+it is a licence offer and never changes the decision.
 
 implements: RFC 9309, {VOCAB_REVISION}, {ATTACH_REVISION},
 {TDMREP_VERSION}, Cloudflare Content Signals.
@@ -115,6 +122,21 @@ def _build_parser() -> argparse.ArgumentParser:
         )
         sp.add_argument("--html-file", type=Path, help="HTML of the resource (for TDMRep <meta>)")
         sp.add_argument(
+            "--document-file",
+            type=Path,
+            help="EPUB or PDF file of the resource (for embedded TDMRep metadata, Sections 6.4-6.6)",
+        )
+        sp.add_argument(
+            "--policy-file",
+            type=Path,
+            help="TDM Policy (ODRL JSON-LD) to use for the tdm-policy URL that applies",
+        )
+        sp.add_argument(
+            "--fetch-policy",
+            action="store_true",
+            help="fetch and summarise the TDM Policy referenced by the TDMRep signal that applies",
+        )
+        sp.add_argument(
             "--no-resource", action="store_true", help="do not fetch the URL itself (skip headers and HTML)"
         )
         sp.add_argument(
@@ -160,6 +182,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="do not fetch the URLs themselves (only robots.txt and tdmrep.json, once per origin)",
     )
     b.add_argument("--no-legacy", action="store_true", help="ignore labels from earlier aipref vocab drafts")
+    b.add_argument(
+        "--fetch-policy",
+        action="store_true",
+        help="fetch the TDM Policy of the TDMRep signal that applies (cached per policy URL)",
+    )
     b.add_argument("--timeout", type=_TIMEOUT, default=10.0, help="network timeout in seconds")
     b.add_argument(
         "--delay",
@@ -208,7 +235,11 @@ def _gather(args: argparse.Namespace) -> Signals:
         sig.headers = hdrs
     if args.html_file:
         sig.html = _read(args.html_file, "--html-file").decode("utf-8", errors="replace")
+    if args.document_file:
+        sig.document = parse_document(_read(args.document_file, "--document-file"))
+    policy = parse_tdm_policy(_read(args.policy_file, "--policy-file")) if args.policy_file else None
     if args.offline:
+        _attach_policy(args, sig, policy)
         return sig
 
     from .fetch import Fetcher  # imported lazily: the core stays network-free
@@ -218,10 +249,24 @@ def _gather(args: argparse.Namespace) -> Signals:
         sig.robots = f.robots(args.url)
     if sig.tdmrep is None and not args.tdmrep_file:
         sig.tdmrep = f.tdmrep(args.url)
-    want_resource = not args.no_resource and sig.headers is None and sig.html is None
+    want_resource = not args.no_resource and sig.headers is None and sig.html is None and sig.document is None
     if want_resource and sig.robots.crawl(args.url, args.ua).allowed:
         f.fill_resource(args.url, sig)
+    _attach_policy(args, sig, policy)
+    if args.fetch_policy:
+        f.fill_policies(args.url, sig)
     return sig
+
+
+def _attach_policy(args: argparse.Namespace, sig: Signals, policy: TdmPolicy | None) -> None:
+    """Bind a --policy-file to the tdm-policy URL of the TDMRep layer that applies."""
+    if policy is None:
+        return
+    refs = tdm_policy_urls(args.url, sig)
+    for ref in refs:
+        sig.policies[ref] = policy
+    if not refs:
+        sig.warnings.append("--policy-file given, but no TDMRep signal that applies references a tdm-policy")
 
 
 def _read_urls(path: Path) -> list[tuple[int, str]]:
@@ -258,6 +303,8 @@ def _batch(args: argparse.Namespace, purpose: Purpose, entries: list[tuple[int, 
             sig = Signals(robots=f.robots(url), tdmrep=f.tdmrep(url))
             if not args.no_resource and sig.robots is not None and sig.robots.crawl(url, args.ua).allowed:
                 f.fill_resource(url, sig)
+            if args.fetch_policy:
+                f.fill_policies(url, sig)
         except ValueError as exc:  # defensive: anything the checks above did not foresee
             invalid(url, f"line {n}: {exc}")
             continue
@@ -367,6 +414,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             lines.append(f"  ! {w}")
     tdm = sources.get("tdmrep.json")
     lines.append("tdmrep.json: " + (f"{len(tdm['rules'])} rules" if isinstance(tdm, dict) else "not present"))
+    doc = sources.get("document")
+    if isinstance(doc, dict):
+        value = doc["value"]
+        found = "no TDMRep metadata" if value is None else f"tdm:reservation {value['tdm-reservation']}"
+        lines.append(f"document ({doc['format'] or 'unknown format'}): {found}")
+        for w in doc["warnings"]:
+            lines.append(f"  ! {w}")
+    policies = sources.get("tdm-policy")
+    if isinstance(policies, dict):
+        for url, pol in policies.items():
+            lines.append(f"tdm-policy {url}: {pol['summary']}")
+            for w in pol["warnings"]:
+                lines.append(f"  ! {w}")
     print("\n".join(lines))
     return 0
 

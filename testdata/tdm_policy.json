@@ -1,0 +1,304 @@
+{
+ "description": "TDM Policy documents (ODRL Offer, TDMRep Section 7). 'policy' is the JSON document ('raw' is literal text instead). Expected: 'error' (document unusable), 'warnings' (number of validation warnings), 'permissions' (action, optional target, duties, purposes = right operands of 'purpose eq' constraints, optional constraints = every constraint as 'left operator right', in order) and 'contact' (assigner fn, nickname, hasEmail, hasTelephone, hasURL that are present, in that order). Examples are taken from the spec with its JSON syntax completed.",
+ "spec": "W3C TDMRep Community Group Final Report 2024-05-10, Section 7",
+ "cases": [
+  {
+   "name": "Example 18: contact the rightsholder (obtainConsent)",
+   "policy": {
+    "@context": [
+     "http://www.w3.org/ns/odrl.jsonld",
+     "http://www.w3.org/ns/tdmrep.jsonld"
+    ],
+    "@type": "Offer",
+    "profile": "http://www.w3.org/ns/tdmrep",
+    "uid": "https://provider.com/policies/1",
+    "assigner": {
+     "uid": "https://provider.com",
+     "vcard:fn": "Provider",
+     "vcard:hasEmail": "mailto:contact@provider.com",
+     "vcard:hasAddress": {
+      "vcard:street-address": "111 Street Address",
+      "vcard:postal-code": "5555",
+      "vcard:locality": "Espérance",
+      "vcard:country-name": "France"
+     },
+     "vcard:hasTelephone": "tel:+61755555555",
+     "vcard:hasURL": "https://provider.com/tdm/licensing.html"
+    },
+    "permission": [
+     {
+      "action": "tdm:mine",
+      "duty": [
+       {
+        "action": "obtainConsent"
+       }
+      ]
+     }
+    ]
+   },
+   "error": false,
+   "warnings": 0,
+   "permissions": [
+    {
+     "action": "tdm:mine",
+     "duties": [
+      "obtainConsent"
+     ],
+     "purposes": []
+    }
+   ],
+   "contact": [
+    "Provider",
+    "mailto:contact@provider.com",
+    "tel:+61755555555",
+    "https://provider.com/tdm/licensing.html"
+   ]
+  },
+  {
+   "name": "Example 19: non-research use against a fee",
+   "policy": {
+    "@context": [
+     "http://www.w3.org/ns/odrl.jsonld",
+     "http://www.w3.org/ns/tdmrep.jsonld"
+    ],
+    "@type": "Offer",
+    "profile": "http://www.w3.org/ns/tdmrep",
+    "uid": "https://provider.com/policies/1",
+    "assigner": {
+     "uid": "https://provider.com",
+     "vcard:fn": "Provider",
+     "vcard:hasEmail": "mailto:contact@provider.com"
+    },
+    "permission": [
+     {
+      "action": "tdm:mine",
+      "duty": [
+       {
+        "action": "compensate"
+       }
+      ],
+      "constraint": [
+       {
+        "leftOperand": "purpose",
+        "operator": "eq",
+        "rightOperand": "tdm:non-research"
+       }
+      ]
+     }
+    ]
+   },
+   "error": false,
+   "warnings": 0,
+   "permissions": [
+    {
+     "action": "tdm:mine",
+     "duties": [
+      "compensate"
+     ],
+     "purposes": [
+      "tdm:non-research"
+     ]
+    }
+   ],
+   "contact": [
+    "Provider",
+    "mailto:contact@provider.com"
+   ]
+  },
+  {
+   "name": "Example 13/14: target and full IRIs",
+   "policy": {
+    "@context": [
+     "http://www.w3.org/ns/odrl.jsonld",
+     "http://www.w3.org/ns/tdmrep.jsonld"
+    ],
+    "@type": "Offer",
+    "profile": "http://www.w3.org/ns/tdmrep",
+    "uid": "https://provider.com/policies/1",
+    "assigner": {
+     "vcard:fn": "P"
+    },
+    "permission": [
+     {
+      "target": "https://provider.com/research-papers",
+      "action": "http://www.w3.org/ns/tdmrep#mine",
+      "constraint": [
+       {
+        "leftOperand": "purpose",
+        "operator": "eq",
+        "rightOperand": "http://www.w3.org/ns/tdmrep#research"
+       }
+      ]
+     }
+    ]
+   },
+   "error": false,
+   "warnings": 0,
+   "permissions": [
+    {
+     "action": "tdm:mine",
+     "target": "https://provider.com/research-papers",
+     "duties": [],
+     "purposes": [
+      "tdm:research"
+     ]
+    }
+   ],
+   "contact": [
+    "P"
+   ]
+  },
+  {
+   "name": "policy-level duty (Section 7.1.5.2 wording) applies to every permission",
+   "policy": {
+    "@context": [
+     "http://www.w3.org/ns/odrl.jsonld",
+     "http://www.w3.org/ns/tdmrep.jsonld"
+    ],
+    "@type": "Offer",
+    "profile": "http://www.w3.org/ns/tdmrep",
+    "uid": "https://provider.com/policies/1",
+    "assigner": {
+     "vcard:fn": "P"
+    },
+    "permission": [
+     {
+      "action": "tdm:mine"
+     }
+    ],
+    "duty": [
+     {
+      "action": "obtainConsent"
+     }
+    ]
+   },
+   "error": false,
+   "warnings": 0,
+   "permissions": [
+    {
+     "action": "tdm:mine",
+     "duties": [
+      "obtainConsent"
+     ],
+     "purposes": []
+    }
+   ],
+   "contact": [
+    "P"
+   ]
+  },
+  {
+   "name": "odrl: compact keys and constraints outside the profile (structure seen at two large publishers, 2026-12-10)",
+   "policy": {
+    "@context": [
+     "http://www.w3.org/ns/odrl.jsonld",
+     {
+      "tdm": "http://www.w3.org/ns/tdmrep/",
+      "stm": "http://www.stm-assoc.org/standards/ns/tdmrep/"
+     }
+    ],
+    "uid": "https://publisher.example/policies/1",
+    "@type": "Offer",
+    "profile": "http://www.w3.org/ns/tdmrep",
+    "assigner": {
+     "vcard:fn": "Publisher",
+     "vcard:hasURL": "https://publisher.example/tdm"
+    },
+    "permission": [
+     {
+      "target": "https://publisher.example#all-content",
+      "action": "tdm:mine",
+      "constraint": [
+       {
+        "odrl:leftOperand": "purpose",
+        "operator": "eq",
+        "odrl:rightOperand": "stm:eu-dsm-article3"
+       }
+      ],
+      "duty": [
+       {
+        "action": "obtainConsent"
+       }
+      ]
+     },
+     {
+      "target": "https://publisher.example#all-content",
+      "action": "tdm:mine",
+      "constraint": [
+       {
+        "odrl:leftOperand": "purpose",
+        "operator": "neq",
+        "odrl:rightOperand": "stm:eu-dsm-article3"
+       }
+      ],
+      "duty": [
+       {
+        "action": "obtainConsent"
+       }
+      ]
+     }
+    ]
+   },
+   "error": false,
+   "warnings": 3,
+   "permissions": [
+    {
+     "action": "tdm:mine",
+     "target": "https://publisher.example#all-content",
+     "duties": [
+      "obtainConsent"
+     ],
+     "purposes": [
+      "stm:eu-dsm-article3"
+     ],
+     "constraints": [
+      "purpose eq stm:eu-dsm-article3"
+     ]
+    },
+    {
+     "action": "tdm:mine",
+     "target": "https://publisher.example#all-content",
+     "duties": [
+      "obtainConsent"
+     ],
+     "purposes": [],
+     "constraints": [
+      "purpose neq stm:eu-dsm-article3"
+     ]
+    }
+   ],
+   "contact": [
+    "Publisher",
+    "https://publisher.example/tdm"
+   ]
+  },
+  {
+   "name": "all MUSTs violated",
+   "policy": {
+    "permission": {
+     "action": "odrl:use"
+    }
+   },
+   "error": false,
+   "warnings": 7,
+   "permissions": [
+    {
+     "action": "use",
+     "duties": [],
+     "purposes": []
+    }
+   ],
+   "contact": []
+  },
+  {
+   "name": "not JSON",
+   "raw": "<html>Terms of use</html>",
+   "error": true
+  },
+  {
+   "name": "top-level array",
+   "raw": "[]",
+   "error": true
+  }
+ ]
+}

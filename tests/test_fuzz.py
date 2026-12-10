@@ -298,3 +298,23 @@ def test_fuzz_batch_lines_never_crash(tmp_path: Path, capsys: pytest.CaptureFixt
         rc = main(["batch", str(urls), "-p", "search", "--timeout", "1", *extra])
         assert rc in (0, 1, 2, 3)
         assert "summary:" in capsys.readouterr().err
+
+
+def test_fuzz_documents_and_policies() -> None:
+    from aipref_resolver import parse_document, parse_tdm_policy
+
+    docs = DATA / "documents"
+    seeds = [p.read_bytes() for p in sorted(docs.iterdir())]
+    seeds += [
+        json.dumps(c.get("policy", c.get("raw"))).encode()
+        for c in json.loads((DATA / "tdm_policy.json").read_text(encoding="utf-8"))["cases"]
+    ]
+
+    def run(data: bytes) -> None:
+        d = parse_document(data, truncated=bool(len(data) % 2))
+        d.to_dict()
+        p = parse_tdm_policy(data)
+        p.to_dict()
+        resolve("https://example.com/a.pdf", "*", "train-ai", Signals(document=d, policies={"x": p}))
+
+    _check_all(run, seeds)

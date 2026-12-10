@@ -1,13 +1,14 @@
 # aipref-resolver
 
 [![CI](https://github.com/Xeltic69/aipref-resolver/actions/workflows/ci.yml/badge.svg)](https://github.com/Xeltic69/aipref-resolver/actions/workflows/ci.yml)
-Status: **alpha** (v0.2.0). The specs it implements are still drafts and change often.
+Status: **alpha** (v0.3.0). The specs it implements are still drafts and change often.
 
 **aipref-resolver** answers one question: *may crawler `UA` use this URL for purpose `P`*
 (AI training, AI input such as RAG, search, or plain crawling)? It reads every machine-readable
 opt-out signal a site can publish (robots.txt Allow/Disallow under RFC 9309, the IETF AI-preferences
 `Content-Usage` rule and HTTP header, Cloudflare's `Content-Signal` line, and W3C TDMRep
-(`tdmrep.json`, `tdm-reservation` header, HTML `<meta>`)), then combines them with a documented
+(`tdmrep.json`, `tdm-reservation` header, HTML `<meta>`, EPUB and PDF metadata, and the TDM Policy
+behind a reservation)), then combines them with a documented
 precedence rule. You get one decision (`allowed` / `disallowed` / `unspecified`), plus the list of
 signals behind it and the rule that settled it. The core is pure Python with no dependencies and
 does no network access. A stdlib fetcher, a CLI and a Scrapy middleware are included.
@@ -73,6 +74,15 @@ Without `--offline` and the file options, robots.txt, tdmrep.json and the page i
   to keep at least that long between any two requests (robots.txt and tdmrep.json fetches included). Output is `DECISION<TAB>url<TAB>rule` per line, or JSON Lines with `--json`; the
   summary goes to stderr.
 - `--no-legacy` ignores labels from earlier aipref vocab drafts (see below).
+- EPUB and PDF resources are read for embedded TDMRep metadata (`tdm:reservation`, `tdm:policy`;
+  TDMRep Sections 6.4 to 6.6), which supersedes every other TDMRep layer. Offline: `--document-file book.epub`.
+  The fetcher reads up to 16 MiB of an EPUB/PDF (`Fetcher(max_document_bytes=...)`); a truncated EPUB is
+  still read from its local file headers.
+- `--fetch-policy` (also for `batch`) fetches the TDM Policy that the applying TDMRep signal points to
+  and prints a summary next to the signal: the permissions offered, their duties (`obtainConsent`,
+  `compensate`), purpose constraints and the rightsholder's contact points, plus validation warnings
+  against TDMRep Section 7. Offline: `--policy-file policy.json`. A policy is a licence *offer*: it never
+  turns a reservation into `allowed`.
 
 Exit codes:
 
@@ -80,7 +90,7 @@ Exit codes:
 |------|---------|-----------|
 | 0 | allowed | success |
 | 1 | disallowed | - |
-| 2 | usage error: bad option or purpose, non-http(s) URL, unreadable `--robots-file`/`--tdmrep-file`/`--html-file`/batch file, malformed `--header` | same (`batch`: also any invalid URL line) |
+| 2 | usage error: bad option or purpose, non-http(s) URL, unreadable `--robots-file`/`--tdmrep-file`/`--html-file`/`--document-file`/`--policy-file`/batch file, malformed `--header` | same (`batch`: also any invalid URL line) |
 | 3 | unspecified | - |
 
 `batch` exits 0 when done, unless `--fail-on` is set and a URL has that decision (1 for disallowed, 3 for unspecified).
@@ -100,13 +110,14 @@ The HTTP requests themselves use a generic User-Agent (`aipref-resolver/<version
 ## Library usage
 
 ```python
-from aipref_resolver import Signals, parse_robots, parse_tdmrep, resolve
+from aipref_resolver import Signals, parse_document, parse_robots, parse_tdmrep, resolve
 
 signals = Signals(
     robots=parse_robots(robots_txt_bytes),  # or RobotsTxt.unavailable() / .unreachable()
     tdmrep=parse_tdmrep(tdmrep_json_bytes),  # /.well-known/tdmrep.json, optional
     headers=[("Content-Usage", "train-ai=n")],  # response headers of the URL, optional
     html=page_html,  # for TDMRep <meta>, optional
+    document=parse_document(pdf_or_epub_bytes),  # TDMRep EPUB/PDF metadata, optional
 )
 d = resolve("https://example.com/a", "MyBot", "train-ai", signals)
 d.decision  # Pref.DISALLOWED
@@ -120,7 +131,8 @@ Network helper (stdlib `urllib`, timeouts, robots.txt and tdmrep.json cached per
 ```python
 from aipref_resolver.fetch import Fetcher
 
-signals = Fetcher(timeout=10).signals(url, product_token="MyBot")
+signals = Fetcher(timeout=10).signals(url, product_token="MyBot", fetch_policy=True)
+signals.policies  # {"https://.../policy.json": TdmPolicy(...)}, see parse_tdm_policy()
 ```
 
 Scrapy (see `examples/scrapy_settings.py`):
@@ -133,7 +145,7 @@ AIPREF_ACTION = "drop"  # or "annotate"
 ```
 
 Before the download, the middleware checks robots.txt only. After the download it also checks
-tdmrep.json, the response headers and the HTML. The decision is stored in `request.meta["aipref"]`.
+tdmrep.json, the response headers, the HTML and the metadata of EPUB/PDF responses. The decision is stored in `request.meta["aipref"]`.
 Note that the site files are fetched with the blocking stdlib fetcher, once per origin.
 
 More in [`examples/`](examples/).
@@ -172,7 +184,7 @@ What you do with `unspecified` is your policy. The vocab draft deliberately take
 | `Content-Usage` in robots.txt and HTTP | [draft-ietf-aipref-attach-05](https://datatracker.ietf.org/doc/draft-ietf-aipref-attach/05/) (2026-08-19) |
 | Structured field Dictionary | [RFC 9651](https://www.rfc-editor.org/rfc/rfc9651) (own parser) |
 | `Content-Signal` in robots.txt | [Cloudflare Content Signals Policy](https://contentsignals.org/): `search`, `ai-input`, `ai-train` = `yes`/`no` |
-| TDMRep (`tdmrep.json`, headers, HTML meta) | [W3C TDMRep CG Final Report, 2024-05-10](https://www.w3.org/community/reports/tdmrep/CG-FINAL-tdmrep-20240510/) |
+| TDMRep (`tdmrep.json`, headers, HTML meta, EPUB 2/3 and PDF metadata, TDM Policy) | [W3C TDMRep CG Final Report, 2024-05-10](https://www.w3.org/community/reports/tdmrep/CG-FINAL-tdmrep-20240510/) |
 
 The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATTACH_REVISION` and `TDMREP_VERSION`.
 
@@ -199,6 +211,17 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
   `Content-Usage` rules of the `*` group, following RFC 9309 group semantics.
 - **robots.txt fetch status.** 4xx except 429 means unavailable. Any 4xx other than 404/410 also
   gets a "may be bot protection" warning. 429, 5xx and network errors mean unreachable.
+- **TDMRep in EPUB and PDF.** The spec binds the `tdm` prefix to `http://www.w3.org/ns/tdmrep#` for
+  EPUB 3 but to `http://www.w3.org/ns/tdmrep/` for PDF; both IRIs are accepted in both formats. In EPUB 3
+  the prefix is resolved through `package/@prefix` (another name bound to the TDMRep IRI works, `tdm` bound
+  to a different IRI does not count); an undeclared `tdm:` prefix is accepted with a warning. A `<meta>`
+  with `refines` is ignored. XMP properties are read in element and attribute form. If several XMP packets
+  in a PDF carry `tdm:reservation`, the last one in file order wins (incremental updates are appended)
+  and a warning is added when they disagree.
+- **TDM Policy.** Only the policy of the TDMRep layer that applies is fetched. Relative `tdm-policy`
+  references are resolved against the page URL. ODRL keys are accepted as plain names, `odrl:` compact
+  IRIs or full IRIs. Section 7.1.5.2 says the `obtainConsent` duty is added "to the Policy" while its
+  examples put it in the permission; a policy-level `duty` is applied to every permission.
 - **Tolerant parsing.** The parser accepts a UTF-8 BOM, CR/LF/CRLF line endings, spaces around
   keys, the common `disallow` misspellings, user-agent values with `/version` suffixes, a
   `tdmrep.json` holding a single object instead of an array, and `"1"` as a string. A robots.txt
@@ -207,8 +230,12 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
 ## Limitations
 
 - These are drafts. Labels and syntax will change, so pin a version and watch the CHANGELOG.
-- There is no TDM Policy (ODRL) evaluation: `tdm-policy` URLs are reported but not fetched.
-  The EPUB and PDF TDMRep techniques are not read.
+- TDM Policies are parsed, validated and summarised, but not *evaluated* against your use: whether
+  you can satisfy a duty such as `obtainConsent`, or fall under a constraint such as the STM extension
+  `stm:eu-dsm-article3`, is for you to decide. Constraints outside the TDMRep profile are shown verbatim.
+- PDF metadata: uncompressed XMP packets and `FlateDecode` metadata streams are read. Other filters,
+  encrypted metadata and object streams that hide the metadata dictionary are reported or missed.
+  EPUB: only the Package Document metadata is read (the spec defines no per-resource values).
 - No `X-Robots-Tag`, `<meta name="robots">`, `noai` meta tags, `ai.txt`, or licensing
   directives (e.g. `License:` lines seen in the wild) are evaluated. Unknown keys are reported as warnings.
 - The Scrapy middleware fetches site files with blocking I/O (once per origin).
@@ -217,7 +244,7 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
 
 ## Tested against
 
-The unit tests, seeded fuzz tests (random and mutated input must never crash a parser; 400 rounds by default, set `AIPREF_FUZZ_ROUNDS` / `AIPREF_FUZZ_SEED` for a longer run) and 98 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
+The unit tests, seeded fuzz tests (random and mutated input must never crash a parser; 400 rounds by default, set `AIPREF_FUZZ_ROUNDS` / `AIPREF_FUZZ_SEED` for a longer run) and 121 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
 (Python 3.10 and 3.13). Many vectors come straight from spec examples (attach-05 Figure 2, vocab-08
 Sections 6 and 6.5, RFC 9309 Figures 2 to 4, and TDMRep Examples 1 and 2).
 
@@ -255,6 +282,22 @@ Decisions for `train-ai` at `/` (robots.txt + tdmrep.json only, no page fetched)
 No site explicitly *allowed* AI training. In practice, opt-outs are still mostly expressed by
 blocking AI crawler tokens with `Disallow`. Content-Signal and TDMRep are each used by a few
 sites, and the IETF `Content-Usage` rule had not appeared on any of the surveyed sites yet.
+
+**EPUB, PDF and TDM Policy check, 2026-12-10** (v0.3.0, generic UA, one request per file):
+
+| Input | Result |
+|-------|--------|
+| TDM Policy of Springer Nature (referenced by nature.com and link.springer.com `tdmrep.json`) | parsed: 2 permissions `tdm:mine`, each with duty `obtainConsent` and constraint `purpose eq` / `neq stm:eu-dsm-article3`; 3 warnings (`@context` lacks `tdmrep.jsonld`, 2 constraints outside the profile) |
+| TDM Policy of cambridge.org (referenced by its HTML `<meta>`) | parsed: same structure as Springer Nature, same 3 warnings |
+| cambridge.org policy URL named in its `tdmrep.json` | HTTP 403 bot challenge for a non-browser client, reported as "invalid policy" |
+| PDF from nature.com (1.2 MB, 6 XMP packets) | 0 `tdm:` properties |
+| PDF from arxiv.org (3.7 MB) and an EPUB 3 from gutenberg.org (440 KB) | no TDMRep metadata, no parse warnings |
+| PDFs on nature.com / link.springer.com fetched by the tool itself | an HTML bot-protection page (3 KB) instead of the PDF, so the `tdmrep.json` decision stands |
+
+Both publisher policies use `odrl:leftOperand` / `odrl:rightOperand` compact keys; the parser accepts
+them and `testdata/tdm_policy.json` covers that shape. No real-world EPUB or PDF with
+embedded TDMRep metadata was found in this small sample; the EPUB/PDF code is tested against files built
+from TDMRep Examples 6 to 8 (`testdata/documents/`).
 
 ## Development
 
