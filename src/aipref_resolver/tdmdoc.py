@@ -405,6 +405,19 @@ def _pdf_object_xml(data: bytes, num: int, gen: int, warnings: list[str]) -> tup
     return s.end(), inner.group() if inner else xml
 
 
+_OBJ_HEADER_RE = re.compile(rb"(?<![0-9])(\d{1,10})\s+(\d{1,5})\s+obj\b")
+
+
+def _enclosing_object(data: bytes, offset: int) -> tuple[int, int] | None:
+    """Return ``(num, gen)`` of the indirect object whose body contains ``offset``, if visible."""
+    last = None
+    for last in _OBJ_HEADER_RE.finditer(data, max(0, offset - 8192), offset):  # noqa: B007
+        pass
+    if last is None or b"endobj" in data[last.end() : offset]:
+        return None
+    return int(last.group(1)), int(last.group(2))
+
+
 def parse_pdf(data: bytes) -> TdmDocument:
     """Read ``tdm:reservation`` / ``tdm:policy`` from the document-level XMP metadata of a PDF.
 
@@ -414,7 +427,9 @@ def parse_pdf(data: bytes) -> TdmDocument:
     inside a compressed object stream), every packet is considered: uncompressed packets
     are found by scanning, ``FlateDecode`` metadata streams are inflated, the last packet
     in file order wins, but a packet without a reservation never overrides one with
-    ``tdm:reservation`` 1 (a component cannot lift the document's reservation).
+    ``tdm:reservation`` 1 (a component cannot lift the document's reservation). A packet
+    of an object that a later incremental update redefines is stale and ignored; a later
+    packet without a reservation that is not such a redefinition is reported as a warning.
     """
     doc = TdmDocument("pdf")
     packets: list[tuple[int, bytes]] = [(m.start(), m.group()) for m in _XMP_RE.finditer(data)]
@@ -425,13 +440,25 @@ def parse_pdf(data: bytes) -> TdmDocument:
         inner = _XMP_RE.search(xml) or _RDF_RE.search(xml)
         packets.append((off, inner.group() if inner else xml))
     packets.sort(key=lambda p: p[0])
-    hits: list[tuple[int, dict[str, str]]] = []
+    parsed: list[tuple[int, dict[str, str], tuple[int, int] | None]] = []
     for off, xml in packets:
         root = _safe_xml(xml)
         if root is None:
             doc.warnings.append(f"XMP packet at byte {off} is not well-formed XML; ignored")
             continue
-        found = _xmp_tdm(root)
+        parsed.append((off, _xmp_tdm(root), _enclosing_object(data, off)))
+    # An incremental update redefines an object under the same number (ISO 32000-1, 7.5.6);
+    # only the last definition is current, so an earlier packet of that object is stale.
+    current = {obj: off for off, _, obj in parsed if obj is not None}
+    hits: list[tuple[int, dict[str, str]]] = []
+    for off, found, obj in parsed:
+        if obj is not None and current[obj] != off:
+            if "reservation" in found:
+                doc.warnings.append(
+                    f"XMP packet at byte {off} (object {obj[0]} {obj[1]}) was replaced by an incremental "
+                    "update; its tdm:reservation is not current and is ignored"
+                )
+            continue
         if "reservation" in found:
             hits.append((off, found))
         elif "policy" in found:
@@ -486,6 +513,15 @@ def parse_pdf(data: bytes) -> TdmDocument:
             note = "the last one is used"
         doc.warnings.append(f"{len(hits)} XMP packets carry different tdm:reservation values; {note}")
     off, found = chosen
+    later = [
+        p for p, f, obj in parsed if p > off and "reservation" not in f and (obj is None or current[obj] == p)
+    ]
+    if later:
+        doc.warnings.append(
+            f"XMP packet at byte {later[-1]} comes after the one used and has no tdm:reservation; without a "
+            "visible Catalog it cannot be told whether it is newer document metadata (which would remove "
+            "the reservation) or component metadata"
+        )
     raw = found["reservation"]
     doc.value = _value("pdf", raw, found.get("policy"), f"XMP tdm:reservation {raw.strip()!r} at byte {off}")
     return doc

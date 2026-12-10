@@ -226,11 +226,17 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
   last definition of the referenced object win. Packets of pages, images or forms are ignored, with a warning
   when they disagree. If no Catalog is visible (for example inside a compressed object stream), every packet
   is considered and the last one wins, except that a later packet never lifts an earlier `tdm:reservation` 1.
+  A packet of an object that a later incremental update redefines (same object number, ISO 32000-1 7.5.6)
+  is stale and ignored; a later packet without any reservation is reported as a warning.
+  The fetcher and the Scrapy middleware treat a response as EPUB/PDF by its Content-Type (or a generic type
+  plus a `.pdf`/`.epub` path); content is sniffed only for a generic or missing type and only when the body
+  starts with `%PDF-`, so an HTML page that mentions a PDF header is never read as a PDF.
   XML that declares entities is rejected in any encoding (UTF-8, UTF-16, ...).
 - **TDM Policy.** Only the policy of the TDMRep layer that applies is fetched. Relative `tdm-policy`
   references are resolved against the page URL. ODRL keys (`uid`, `profile`, `assigner`, `permission`,
   `action`, `target`, `duty`, `constraint` and the constraint operands) are accepted as plain names, `odrl:`
-  compact IRIs or full IRIs. Section 7.1.5.2 says the `obtainConsent` duty is added "to the Policy" while its
+  compact IRIs or full IRIs. A JSON-LD array of one value (`"action": ["compensate"]`) is unwrapped; of
+  several values the first is used, with a warning. Section 7.1.5.2 says the `obtainConsent` duty is added "to the Policy" while its
   examples put it in the permission; a policy-level `duty` is applied to every permission.
 - **Tolerant parsing.** The parser accepts a UTF-8 BOM, CR/LF/CRLF line endings, spaces around
   keys, the common `disallow` misspellings, user-agent values with `/version` suffixes, a

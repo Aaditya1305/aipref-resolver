@@ -3,6 +3,25 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [0.3.2] - 2026-12-10
+
+### Fixed
+- An HTML page is no longer parsed as a PDF because `%PDF-` appears in its first 1024 bytes (for example in a
+  `<title>` or a code sample); that let XMP shown on the page override the page's own `tdm-reservation`.
+  `Fetcher.fill_resource()` and the Scrapy middleware now sniff content only when the declared type is generic
+  or missing, and only for a body that starts with `%PDF-`. New helper `aipref_resolver.fetch.wants_document()`.
+- PDF: an XMP packet of an object that a later incremental update redefines (same object number) is stale
+  and ignored, so an update that removes `tdm:reservation` is honoured. Without a visible Catalog, a later
+  packet with no reservation now produces a warning instead of passing silently. The golden vector
+  "PDF incremental update" now expects the "replaced by an incremental update" warning.
+- TDM Policy: single-element JSON-LD arrays (`"action": ["compensate"]`, `"rightOperand": ["tdm:research"]`,
+  operands, `target`) are unwrapped instead of being dropped with misleading warnings; of several values the
+  first is used, with a warning.
+
+### Tests
+- Regression tests for the above, for the reported `'[' * 200000 + ']' * 200000` policy input, and a
+  Fetcher-level test for the robots.txt truncation warning (RFC 9309 2.5).
+
 ## [0.3.1] - 2026-12-10
 
 ### Security

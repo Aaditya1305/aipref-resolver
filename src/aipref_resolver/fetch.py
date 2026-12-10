@@ -21,7 +21,7 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from . import __version__
 from .resolve import Signals, tdm_policy_urls
 from .robots import MAX_ROBOTS_BYTES, RobotsTxt, parse_robots
-from .tdmdoc import parse_document, sniff_format
+from .tdmdoc import parse_document
 from .tdmpolicy import TdmPolicy, parse_tdm_policy
 from .tdmrep import TdmRepFile, parse_tdmrep
 
@@ -32,6 +32,7 @@ __all__ = [
     "DEFAULT_MAX_DOCUMENT_BYTES",
     "origin_of",
     "url_problem",
+    "wants_document",
 ]
 
 #: Generic HTTP User-Agent. It is *not* the robots.txt product token.
@@ -50,7 +51,26 @@ def _is_document(ctype: str, url: str) -> bool:
     if ct in ("application/pdf", "application/x-pdf", "application/epub+zip"):
         return True
     path = urlsplit(url).path.lower()
-    return ct in ("", "application/octet-stream", "binary/octet-stream") and path.endswith((".pdf", ".epub"))
+    return ct in _GENERIC_TYPES and path.endswith((".pdf", ".epub"))
+
+
+_GENERIC_TYPES = ("", "application/octet-stream", "binary/octet-stream")
+
+
+def wants_document(ctype: str, url: str, body: bytes) -> bool:
+    """Should ``body`` be parsed as an EPUB/PDF (TDMRep Sections 6.4-6.6)?
+
+    True for an EPUB/PDF Content-Type or a generic type with a ``.pdf``/``.epub`` path.
+    Content sniffing only applies when the declared type is generic or absent, and then
+    only to a body that starts with ``%PDF-`` (ISO 32000-1, 7.5.2). A page declared as
+    HTML (or any other specific type) is never re-read as a PDF, even if ``%PDF-``
+    appears in its first bytes.
+    """
+    if not body:
+        return False
+    if _is_document(ctype, url):
+        return True
+    return ctype.split(";")[0].strip().lower() in _GENERIC_TYPES and body.startswith(b"%PDF-")
 
 
 def origin_of(url: str) -> str:
@@ -320,7 +340,7 @@ class Fetcher:
             sig.warnings.append(f"resource was not fetched, so its headers and HTML are unknown: {error}")
             return
         ctype = next((v for k, v in res.headers if k.lower() == "content-type"), "")
-        if res.body and (_is_document(ctype, res.url) or sniff_format(res.body) == "pdf"):
+        if wants_document(ctype, res.url, res.body):
             sig.document = parse_document(res.body, truncated=res.truncated)
 
     def _limit(self, ctype: str, url: str) -> int:

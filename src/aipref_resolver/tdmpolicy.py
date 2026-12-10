@@ -55,6 +55,15 @@ def _as_list(value: object) -> list[object]:
     return value if isinstance(value, list) else [value]
 
 
+def _one(value: object, what: str, w: list[str]) -> object:
+    """Unwrap a JSON-LD array value: ``["x"]`` means ``"x"``; of several values the first is used."""
+    if not isinstance(value, list):
+        return value
+    if len(value) > 1:
+        w.append(f"{what} is an array of {len(value)} values; only the first is used")
+    return value[0] if value else None
+
+
 @dataclass
 class TdmPermission:
     """One ``permission`` entry of a TDM Policy."""
@@ -166,12 +175,16 @@ def _permission(i: int, entry: object, w: list[str]) -> TdmPermission | None:
         w.append(f"permission #{i}: missing action (must be tdm:mine)")
     elif action != "tdm:mine":
         w.append(f"permission #{i}: action {action!r} is not tdm:mine (Section 7.1.5.1.1)")
-    target = _get(entry, "target")
+    target = _one(_get(entry, "target"), f"permission #{i}: target", w)
     if target is not None and not isinstance(target, str):
         target = _term(target)
     perm = TdmPermission(action, target if isinstance(target, str) else None)
     for d in _as_list(_get(entry, "duty")):
-        term = _term(_get(d, "action")) if isinstance(d, dict) else None
+        term = (
+            _term(_one(_get(d, "action"), f"permission #{i}: duty action", w))
+            if isinstance(d, dict)
+            else None
+        )
         if term is None:
             w.append(f"permission #{i}: duty without action, ignored")
             continue
@@ -182,7 +195,10 @@ def _permission(i: int, entry: object, w: list[str]) -> TdmPermission | None:
         if not isinstance(c, dict):
             w.append(f"permission #{i}: constraint is not an object, ignored")
             continue
-        left, op, right = (_term(_get(c, k)) for k in ("leftOperand", "operator", "rightOperand"))
+        left, op, right = (
+            _term(_one(_get(c, k), f"permission #{i}: constraint {k}", w))
+            for k in ("leftOperand", "operator", "rightOperand")
+        )
         perm.constraints.append(f"{left} {op} {right}")
         if left != "purpose" or op != "eq" or right not in ("tdm:research", "tdm:non-research"):
             w.append(
@@ -247,7 +263,7 @@ def parse_tdm_policy(content: str | bytes) -> TdmPolicy:
     # Section 7.1.5.2 says the duty is added "to the Policy" while its examples put it
     # inside the permission: accept both; a policy-level duty applies to every permission.
     for d in _as_list(_get(data, "duty")):
-        term = _term(_get(d, "action")) if isinstance(d, dict) else None
+        term = _term(_one(_get(d, "action"), "policy-level duty action", w)) if isinstance(d, dict) else None
         if term is None:
             w.append("policy-level duty without action, ignored")
             continue

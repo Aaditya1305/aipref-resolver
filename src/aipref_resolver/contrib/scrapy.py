@@ -23,10 +23,10 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from ..fetch import Fetcher, _is_document
+from ..fetch import Fetcher, wants_document
 from ..resolve import Signals, resolve
 from ..robots import RobotsTxt
-from ..tdmdoc import parse_document, sniff_format
+from ..tdmdoc import parse_document
 from ..tdmrep import TdmRepFile
 from ..vocab import Pref, Purpose
 
@@ -110,7 +110,7 @@ class AiprefMiddleware:
             html = _text(response.body)
         sig = Signals(robots=robots, tdmrep=tdm, headers=headers, html=html)
         body = response.body if isinstance(response.body, bytes) else b""
-        if body and (_is_document(ctype, response.url) or sniff_format(body) == "pdf"):
+        if wants_document(ctype, response.url, body):
             sig.document = parse_document(body)  # TDMRep 6.7: EPUB/PDF metadata supersedes the rest
         decision = self._apply(request, sig, response.url)
         with contextlib.suppress(AttributeError):  # Response.meta needs an attached request

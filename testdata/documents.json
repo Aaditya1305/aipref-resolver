@@ -123,7 +123,7 @@
    "present": true,
    "reservation": 0,
    "policy": null,
-   "warning": "different tdm:reservation"
+   "warning": "replaced by an incremental update"
   }
  ]
 }
