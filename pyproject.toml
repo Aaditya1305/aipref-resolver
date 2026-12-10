@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aipref-resolver"
+dynamic = ["version"]
+description = "May this URL be used for AI training, AI input or search by crawler X? Combines robots.txt, IETF aipref Content-Usage, Content-Signal and TDMRep."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Xeltic69 and contributors" }]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["robots.txt", "aipref", "content-usage", "tdmrep", "content-signals", "ai", "crawler", "opt-out"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+scrapy = ["scrapy>=2.11"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+aipref-resolver = "aipref_resolver.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Xeltic69/aipref-resolver"
+Issues = "https://github.com/Xeltic69/aipref-resolver/issues"
+
+[tool.hatch.version]
+path = "src/aipref_resolver/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aipref_resolver"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF022"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
