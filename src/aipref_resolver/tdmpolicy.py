@@ -132,8 +132,9 @@ def _assigner(value: object, w: list[str]) -> dict[str, object]:
         w.append("assigner is not an object")
         return {}
     out: dict[str, object] = {}
-    if isinstance(value.get("uid"), str):
-        out["uid"] = value["uid"]
+    uid = _get(value, "uid")
+    if isinstance(uid, str):
+        out["uid"] = uid
     for key in _VCARD_KEYS:
         v = value.get(f"vcard:{key}", value.get(key))
         if v is None:
@@ -203,23 +204,32 @@ def parse_tdm_policy(content: str | bytes) -> TdmPolicy:
     except (ValueError, UnicodeDecodeError) as exc:
         out.error = f"invalid JSON: {exc}"
         return out
+    except RecursionError:  # deeply nested arrays/objects: the json decoder recurses
+        out.error = "invalid JSON: nested too deeply"
+        return out
     if not isinstance(data, dict):
         out.error = "top-level value is not an object"
         return out
     ctx = data.get("@context")
     if not (isinstance(ctx, list) and set(_CONTEXTS) <= {c for c in ctx if isinstance(c, str)}):
         w.append(f"@context must be an array of {_CONTEXTS[0]} and {_CONTEXTS[1]} (Section 7.1.1)")
-    uid = data.get("uid", data.get("@id"))
+    uid = _get(data, "uid")
+    if uid is None:
+        uid = data.get("@id")
     if isinstance(uid, str) and uid:
         out.uid = uid
     else:
         w.append("missing policy identifier 'uid' (Section 7.1.1)")
     if _term(data.get("@type", data.get("type"))) != "Offer":
         w.append("@type must be Offer (Section 7.1.2)")
-    if data.get("profile") != TDM_PROFILE:
+    profile = _get(data, "profile")
+    if isinstance(profile, dict):  # {"@id": IRI} is valid JSON-LD for an IRI
+        profile = profile.get("@id", profile.get("id"))
+    if profile != TDM_PROFILE:
         w.append(f"profile must be {TDM_PROFILE} (Section 7.1.3)")
-    if "assigner" in data:
-        out.assigner = _assigner(data["assigner"], w)
+    assigner = _get(data, "assigner")
+    if assigner is not None:
+        out.assigner = _assigner(assigner, w)
     else:
         w.append("missing assigner (Section 7.1.4)")
     perms = _get(data, "permission")

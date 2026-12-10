@@ -77,12 +77,17 @@ Without `--offline` and the file options, robots.txt, tdmrep.json and the page i
 - EPUB and PDF resources are read for embedded TDMRep metadata (`tdm:reservation`, `tdm:policy`;
   TDMRep Sections 6.4 to 6.6), which supersedes every other TDMRep layer. Offline: `--document-file book.epub`.
   The fetcher reads up to 16 MiB of an EPUB/PDF (`Fetcher(max_document_bytes=...)`); a truncated EPUB is
-  still read from its local file headers.
+  still read from its local file headers. Only `mimetype`, `META-INF/container.xml` and the Package Document
+  are decompressed (at most 4 MiB each, 12 MiB in total), so crafted archives cannot exhaust memory.
 - `--fetch-policy` (also for `batch`) fetches the TDM Policy that the applying TDMRep signal points to
   and prints a summary next to the signal: the permissions offered, their duties (`obtainConsent`,
   `compensate`), purpose constraints and the rightsholder's contact points, plus validation warnings
   against TDMRep Section 7. Offline: `--policy-file policy.json`. A policy is a licence *offer*: it never
-  turns a reservation into `allowed`.
+  turns a reservation into `allowed`. The policy URL comes from remote content: it is fetched without a
+  robots.txt check, and a policy on another host that is or resolves to a private, loopback or link-local
+  address is not fetched (SSRF guard; `Fetcher(allow_private_policy_hosts=True)` turns it off). The check
+  happens before the request, so DNS rebinding is not covered: when running server-side, add your own
+  egress filtering.
 
 Exit codes:
 
@@ -215,12 +220,17 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
   EPUB 3 but to `http://www.w3.org/ns/tdmrep/` for PDF; both IRIs are accepted in both formats. In EPUB 3
   the prefix is resolved through `package/@prefix` (another name bound to the TDMRep IRI works, `tdm` bound
   to a different IRI does not count); an undeclared `tdm:` prefix is accepted with a warning. A `<meta>`
-  with `refines` is ignored. XMP properties are read in element and attribute form. If several XMP packets
-  in a PDF carry `tdm:reservation`, the last one in file order wins (incremental updates are appended)
-  and a warning is added when they disagree.
+  with `refines` is ignored. XMP properties are read in element and attribute form. In a PDF only the
+  document-level XMP counts: the stream referenced by the Catalog's `/Metadata` entry (ISO 32000-1, Table 28;
+  TDMRep 6.6 says the document metadata covers every page). With incremental updates the last Catalog and the
+  last definition of the referenced object win. Packets of pages, images or forms are ignored, with a warning
+  when they disagree. If no Catalog is visible (for example inside a compressed object stream), every packet
+  is considered and the last one wins, except that a later packet never lifts an earlier `tdm:reservation` 1.
+  XML that declares entities is rejected in any encoding (UTF-8, UTF-16, ...).
 - **TDM Policy.** Only the policy of the TDMRep layer that applies is fetched. Relative `tdm-policy`
-  references are resolved against the page URL. ODRL keys are accepted as plain names, `odrl:` compact
-  IRIs or full IRIs. Section 7.1.5.2 says the `obtainConsent` duty is added "to the Policy" while its
+  references are resolved against the page URL. ODRL keys (`uid`, `profile`, `assigner`, `permission`,
+  `action`, `target`, `duty`, `constraint` and the constraint operands) are accepted as plain names, `odrl:`
+  compact IRIs or full IRIs. Section 7.1.5.2 says the `obtainConsent` duty is added "to the Policy" while its
   examples put it in the permission; a policy-level `duty` is applied to every permission.
 - **Tolerant parsing.** The parser accepts a UTF-8 BOM, CR/LF/CRLF line endings, spaces around
   keys, the common `disallow` misspellings, user-agent values with `/version` suffixes, a

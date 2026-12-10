@@ -21,6 +21,7 @@ import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
+from xml.parsers import expat
 
 from .tdmrep import TdmValue, parse_reservation
 
@@ -38,6 +39,11 @@ TDM_NAMESPACES = ("http://www.w3.org/ns/tdmrep#", "http://www.w3.org/ns/tdmrep/"
 
 _MAX_XML_BYTES = 4 * 1024 * 1024  # cap for one decompressed OPF / container.xml / XMP packet
 _MAX_PDF_STREAMS = 64  # metadata streams inspected per PDF
+#: Total decompressed output of all FlateDecode metadata streams scanned in one PDF.
+_MAX_PDF_OUTPUT = 4 * _MAX_XML_BYTES
+_MAX_ZIP_MEMBERS = 4096  # local headers indexed in a damaged EPUB
+#: Total decompressed output of a damaged EPUB: mimetype, container.xml and the OPF at most.
+_MAX_ZIP_OUTPUT = 3 * _MAX_XML_BYTES
 _OPF_NS = "http://www.idpf.org/2007/opf"
 _CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
 
@@ -89,13 +95,46 @@ def parse_document(data: bytes, truncated: bool = False) -> TdmDocument:
 # -- helpers -----------------------------------------------------------------
 
 
+class _Reject(Exception):
+    """Raised from the expat pre-scan when the XML declares entities."""
+
+
+class _RootSeen(Exception):
+    """Raised from the expat pre-scan at the root element: no DTD follows."""
+
+
+def _declares_entities(raw: bytes) -> bool:
+    """True if the prolog declares entities, in any encoding expat understands (UTF-8, UTF-16, ...).
+
+    A byte search for ``<!ENTITY`` misses UTF-16 input, so expat itself decodes the
+    prolog; the scan stops at the root element, where the internal DTD subset ends.
+    """
+
+    def reject(*_: object) -> None:
+        raise _Reject
+
+    def root(*_: object) -> None:
+        raise _RootSeen
+
+    p = expat.ParserCreate()
+    p.EntityDeclHandler = reject
+    p.StartElementHandler = root
+    try:
+        p.Parse(raw, True)
+    except _Reject:
+        return True
+    except (_RootSeen, expat.ExpatError, ValueError, LookupError):
+        return False
+    return False
+
+
 def _safe_xml(raw: bytes) -> ET.Element | None:
     """Parse XML; refuse entity declarations (no entity expansion bombs)."""
-    if b"<!ENTITY" in raw:
+    if b"<!ENTITY" in raw or _declares_entities(raw):
         return None
     try:
         return ET.fromstring(raw)
-    except (ET.ParseError, ValueError, LookupError):  # LookupError: unknown encoding in the declaration
+    except (ET.ParseError, ValueError, LookupError, RecursionError):  # LookupError: unknown encoding
         return None
 
 
@@ -107,12 +146,11 @@ def _local(tag: str) -> tuple[str, str]:
     return "", tag
 
 
-def _inflate(data: bytes, raw_deflate: bool) -> bytes | None:
-    """Decompress up to the XML cap; ``None`` if the data is not valid deflate."""
+def _inflate(data: bytes | memoryview, raw_deflate: bool, limit: int = _MAX_XML_BYTES) -> bytes | None:
+    """Decompress at most ``limit`` bytes; ``None`` if the data is not valid deflate."""
     try:
         d = zlib.decompressobj(-15 if raw_deflate else 15)
-        out = d.decompress(data, _MAX_XML_BYTES)
-        return out
+        return d.decompress(data, max(limit, 1))
     except zlib.error:
         return None
 
@@ -144,28 +182,43 @@ def _zip_reader(data: bytes) -> tuple[Callable[[str], bytes | None], list[str]]:
         return read_zip, names
     except Exception:  # damaged or truncated archive: fall back to the local headers
         pass
-    # Truncated or damaged archive: walk the local file headers from the start.
-    # OCF puts mimetype, container.xml and usually the OPF first.
-    members: dict[str, bytes] = {}
+    # Truncated or damaged archive: index the local file headers from the start, without
+    # decompressing anything. Members are inflated lazily, only when parse_epub asks for
+    # them (mimetype, container.xml, the OPF), under a total output budget, so a crafted
+    # archive with many large members cannot exhaust memory. memoryview slices avoid
+    # copying the rest of the file for members with a data descriptor (flag 0x08).
+    view = memoryview(data)
+    index: dict[str, tuple[int, int, int | None]] = {}  # name -> (method, data start, size or None)
     pos = 0
-    while len(members) < 4096:
-        pos = data.find(b"PK\x03\x04", pos)
+    while len(index) < _MAX_ZIP_MEMBERS:
+        pos = data.find(b"PK", pos)
         if pos < 0 or pos + 30 > len(data):
             break
         _, _, flags, method, _, _, _, csize, _, nlen, xlen = struct.unpack_from("<IHHHHHIIIHH", data, pos)
         start = pos + 30 + nlen + xlen
         name = data[pos + 30 : pos + 30 + nlen].decode("utf-8" if flags & 0x800 else "cp437", "replace")
-        known_size = csize if not flags & 0x08 else 0
-        chunk = data[start : start + known_size] if known_size else data[start:]
+        size = None if flags & 0x08 else csize
+        index.setdefault(name, (method, start, size))
+        pos = max(pos + 4, start + (size or 0))
+    budget = [_MAX_ZIP_OUTPUT]
+
+    def read_local(name: str) -> bytes | None:
+        entry = index.get(name)
+        if entry is None or budget[0] <= 0:
+            return None
+        method, start, size = entry
+        chunk = view[start : start + size] if size is not None else view[start:]
+        limit = min(_MAX_XML_BYTES, budget[0])
         payload: bytes | None = None
-        if method == 0 and known_size:
-            payload = chunk[:_MAX_XML_BYTES]
+        if method == 0 and size is not None:
+            payload = bytes(chunk[:limit])
         elif method == 8:
-            payload = _inflate(chunk, raw_deflate=True)
-        if payload is not None and name not in members:
-            members[name] = payload
-        pos = max(pos + 4, start + known_size)
-    return members.get, list(members)
+            payload = _inflate(chunk, raw_deflate=True, limit=limit)
+        if payload is not None:
+            budget[0] -= len(payload)
+        return payload
+
+    return read_local, list(index)
 
 
 def _prefix_map(prefix_attr: str) -> dict[str, str]:
@@ -258,8 +311,10 @@ _STREAM_RE = re.compile(rb"stream(?:\r\n|\n|\r)")
 def _pdf_metadata_streams(data: bytes, warnings: list[str]) -> list[tuple[int, bytes]]:
     """Decode compressed ``/Type /Metadata`` streams; returns ``(offset, xml bytes)``."""
     out: list[tuple[int, bytes]] = []
+    view = memoryview(data)
+    budget = _MAX_PDF_OUTPUT
     for count, m in enumerate(_META_TYPE_RE.finditer(data)):
-        if count >= _MAX_PDF_STREAMS:
+        if count >= _MAX_PDF_STREAMS or budget <= 0:
             break
         s = _STREAM_RE.search(data, m.end(), m.end() + 4096)
         if s is None:
@@ -273,10 +328,11 @@ def _pdf_metadata_streams(data: bytes, warnings: list[str]) -> list[tuple[int, b
         if re.search(
             rb"/Filter\s*(?:\[\s*)?/FlateDecode\s*\]?\s*[/>]", dictionary
         ) and b"/DecodeParms" not in (dictionary):
-            xml = _inflate(data[s.end() :], raw_deflate=False)
+            xml = _inflate(view[s.end() :], raw_deflate=False, limit=min(_MAX_XML_BYTES, budget))
             if xml is None:
                 warnings.append(f"PDF metadata stream at byte {s.end()} could not be inflated")
             else:
+                budget -= len(xml)
                 out.append((s.end(), xml))
         else:
             warnings.append(f"PDF metadata stream at byte {s.end()} uses an unsupported filter; not read")
@@ -297,18 +353,75 @@ def _xmp_tdm(root: ET.Element) -> dict[str, str]:
     return found
 
 
-def parse_pdf(data: bytes) -> TdmDocument:
-    """Read ``tdm:reservation`` / ``tdm:policy`` from the XMP metadata of a PDF.
+_CATALOG_RE = re.compile(rb"/Type\s*/Catalog\b")
+_META_REF_RE = re.compile(rb"/Metadata\s+(\d{1,10})\s+(\d{1,5})\s+R\b")
+_FLATE_RE = re.compile(rb"/Filter\s*(?:\[\s*)?/FlateDecode\s*\]?\s*[/>]")
 
-    Uncompressed XMP packets are found by scanning the file; ``FlateDecode``
-    metadata streams are inflated. If several packets carry TDMRep values,
-    the last one in file order wins (incremental updates are appended).
+
+def _catalog_metadata_ref(data: bytes) -> tuple[bool, tuple[int, int] | None]:
+    """Find the last Catalog dictionary; return ``(catalog found, /Metadata object reference)``.
+
+    The document-level metadata is the stream the Catalog's ``/Metadata`` entry points to
+    (ISO 32000-1, Table 28 and Section 14.3.2). Incremental updates append a new Catalog,
+    so the last one in file order is used. A Catalog inside a compressed object stream is
+    not visible to this byte scan; then ``(False, None)`` is returned.
+    """
+    last = None
+    for last in _CATALOG_RE.finditer(data):  # noqa: B007 - only the last match is used
+        pass
+    if last is None:
+        return False, None
+    obj = data.rfind(b"obj", max(0, last.start() - 65536), last.start())
+    begin = obj if obj >= 0 else last.start()
+    end = data.find(b"endobj", last.end(), last.end() + 65536)
+    region = data[begin : end if end >= 0 else last.end() + 65536]
+    m = _META_REF_RE.search(region)
+    return True, ((int(m.group(1)), int(m.group(2))) if m else None)
+
+
+def _pdf_object_xml(data: bytes, num: int, gen: int, warnings: list[str]) -> tuple[int, bytes] | None:
+    """Return ``(offset, XMP bytes)`` of the stream object ``num gen`` (last definition wins)."""
+    last = None
+    for last in re.finditer(rb"(?<![0-9])%d\s+%d\s+obj\b" % (num, gen), data):  # noqa: B007
+        pass
+    if last is None:
+        return None
+    s = _STREAM_RE.search(data, last.end(), last.end() + 4096)
+    if s is None or b"endobj" in data[last.end() : s.start()]:
+        return None
+    dictionary = data[last.end() : s.start()]
+    if b"/Filter" in dictionary:
+        if not _FLATE_RE.search(dictionary) or b"/DecodeParms" in dictionary:
+            warnings.append(f"PDF metadata stream at byte {s.end()} uses an unsupported filter; not read")
+            return None
+        xml = _inflate(memoryview(data)[s.end() :], raw_deflate=False)
+        if xml is None:
+            warnings.append(f"PDF metadata stream at byte {s.end()} could not be inflated")
+            return None
+    else:
+        stop = data.find(b"endstream", s.end(), s.end() + _MAX_XML_BYTES)
+        xml = data[s.end() : stop if stop >= 0 else s.end() + _MAX_XML_BYTES]
+    inner = _XMP_RE.search(xml) or _RDF_RE.search(xml)
+    return s.end(), inner.group() if inner else xml
+
+
+def parse_pdf(data: bytes) -> TdmDocument:
+    """Read ``tdm:reservation`` / ``tdm:policy`` from the document-level XMP metadata of a PDF.
+
+    TDMRep Section 6.6 puts the values in the document's XMP metadata, which is the
+    stream referenced by the Catalog's ``/Metadata`` entry. XMP packets of components
+    (pages, images, forms) are therefore ignored. If no Catalog is visible (for example
+    inside a compressed object stream), every packet is considered: uncompressed packets
+    are found by scanning, ``FlateDecode`` metadata streams are inflated, the last packet
+    in file order wins, but a packet without a reservation never overrides one with
+    ``tdm:reservation`` 1 (a component cannot lift the document's reservation).
     """
     doc = TdmDocument("pdf")
     packets: list[tuple[int, bytes]] = [(m.start(), m.group()) for m in _XMP_RE.finditer(data)]
     if not packets:
         packets = [(m.start(), m.group()) for m in _RDF_RE.finditer(data)]
-    for off, xml in _pdf_metadata_streams(data, doc.warnings):
+    stream_warnings: list[str] = []
+    for off, xml in _pdf_metadata_streams(data, stream_warnings):
         inner = _XMP_RE.search(xml) or _RDF_RE.search(xml)
         packets.append((off, inner.group() if inner else xml))
     packets.sort(key=lambda p: p[0])
@@ -323,15 +436,56 @@ def parse_pdf(data: bytes) -> TdmDocument:
             hits.append((off, found))
         elif "policy" in found:
             doc.warnings.append(f"XMP packet at byte {off}: tdm:policy without tdm:reservation; ignored")
+    distinct = {parse_reservation(h[1]["reservation"]) for h in hits}
+
+    has_catalog, ref = _catalog_metadata_ref(data)
+    if has_catalog:
+        if ref is None:
+            if hits:
+                doc.warnings.append(
+                    "the Catalog has no /Metadata entry; tdm:reservation found only in component "
+                    "metadata (pages, images, forms) is ignored"
+                )
+            return doc
+        got = _pdf_object_xml(data, ref[0], ref[1], doc.warnings)
+        if got is not None:
+            off, xml = got
+            root = _safe_xml(xml)
+            found = _xmp_tdm(root) if root is not None else {}
+            if root is None:
+                doc.warnings.append(f"XMP packet at byte {off} is not well-formed XML; ignored")
+            if len(distinct) > 1:
+                doc.warnings.append(
+                    f"{len(hits)} XMP packets carry different tdm:reservation values; only the document "
+                    f"metadata (Catalog /Metadata, object {ref[0]} {ref[1]}) is used"
+                )
+            if "reservation" in found:
+                raw = found["reservation"]
+                doc.value = _value(
+                    "pdf",
+                    raw,
+                    found.get("policy"),
+                    f"XMP tdm:reservation {raw.strip()!r} in the Catalog /Metadata stream at byte {off}",
+                )
+            return doc
+        doc.warnings.append(
+            f"Catalog /Metadata object {ref[0]} {ref[1]} could not be located or decoded; "
+            "scanning all XMP packets instead"
+        )
+    doc.warnings.extend(stream_warnings)
     if not hits:
         if b"/Encrypt" in data and not packets:
             doc.warnings.append("PDF is encrypted; its XMP metadata may be encrypted and was not read")
         return doc
-    if len({parse_reservation(h[1]["reservation"]) for h in hits}) > 1:
-        doc.warnings.append(
-            f"{len(hits)} XMP packets carry different tdm:reservation values; the last one is used"
-        )
-    off, found = hits[-1]
+    chosen = hits[-1]
+    if len(distinct) > 1:
+        if parse_reservation(chosen[1]["reservation"]) != 1 and 1 in distinct:
+            chosen = [h for h in hits if parse_reservation(h[1]["reservation"]) == 1][-1]
+            note = "the last packet with tdm:reservation 1 is used (a later packet may be component metadata)"
+        else:
+            note = "the last one is used"
+        doc.warnings.append(f"{len(hits)} XMP packets carry different tdm:reservation values; {note}")
+    off, found = chosen
     raw = found["reservation"]
     doc.value = _value("pdf", raw, found.get("policy"), f"XMP tdm:reservation {raw.strip()!r} at byte {off}")
     return doc

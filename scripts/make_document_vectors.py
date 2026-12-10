@@ -1,6 +1,11 @@
-"""Generate the EPUB/PDF test files in testdata/documents/ (deterministic output).
+"""Generate the EPUB/PDF test files in testdata/documents/.
 
 Run from the repository root: ``python scripts/make_document_vectors.py``.
+ZIP timestamps are fixed, but deflate output depends on the zlib build (zlib vs
+zlib-ng, as in Python 3.14 on Windows), so regenerated files are not guaranteed
+to be byte-identical across Python builds. Their decoded content, and therefore
+the expected results in documents.json, is the same; do not commit files that
+only changed byte-wise.
 The metadata snippets follow TDMRep Examples 6, 7 and 8
 (https://www.w3.org/community/reports/tdmrep/CG-FINAL-tdmrep-20240510/).
 """

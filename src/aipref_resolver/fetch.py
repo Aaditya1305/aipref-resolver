@@ -8,6 +8,8 @@ robots.txt and tdmrep.json are cached per origin (scheme, host, port).
 from __future__ import annotations
 
 import http.client
+import ipaddress
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -61,6 +63,37 @@ def origin_of(url: str) -> str:
         host = f"[{host}]"
     port = f":{p.port}" if p.port else ""
     return urlunsplit((p.scheme.lower(), host.lower() + port, "", "", ""))
+
+
+def is_private_host(url: str) -> bool:
+    """True if the host of ``url`` is, or resolves to, a non-public address.
+
+    Covers loopback, private (RFC 1918, ULA), link-local, carrier-grade NAT, multicast,
+    reserved and unspecified ranges. Unresolvable hosts count as public (the fetch
+    fails anyway). The check runs before the request, so DNS rebinding is not covered.
+    """
+    host = (urlsplit(url).hostname or "").split("%")[0]
+    if not host:
+        return False
+    try:
+        addrs = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except (OSError, UnicodeError):
+            return False
+        addrs = []
+        for info in infos:
+            try:
+                addrs.append(ipaddress.ip_address(str(info[4][0]).split("%")[0]))
+            except ValueError:
+                continue
+    for ip in addrs:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if not ip.is_global or ip.is_multicast:
+            return True
+    return False
 
 
 def url_problem(url: str) -> str | None:
@@ -139,6 +172,7 @@ class Fetcher:
         cache_ttl: float = 24 * 3600,
         delay: float = 0.0,
         max_document_bytes: int = DEFAULT_MAX_DOCUMENT_BYTES,
+        allow_private_policy_hosts: bool = False,
     ) -> None:
         self.http_user_agent = http_user_agent
         self.timeout = timeout
@@ -147,6 +181,9 @@ class Fetcher:
         self._last_request: float | None = None
         self._robots: dict[str, tuple[float, RobotsTxt]] = {}
         self.max_document_bytes = max_document_bytes
+        #: Policy URLs come from remote content; by default they may not point to a private,
+        #: loopback or link-local address on another host than the checked URL (SSRF guard).
+        self.allow_private_policy_hosts = allow_private_policy_hosts
         self._tdmrep: dict[str, tuple[float, TdmRepFile | None]] = {}
         self._policies: dict[str, tuple[float, TdmPolicy]] = {}
 
@@ -248,7 +285,10 @@ class Fetcher:
     def fill_policies(self, url: str, sig: Signals) -> None:
         """Fetch the TDM Policy of the effective TDMRep layer into ``sig.policies``.
 
-        A relative policy reference is resolved against ``url``.
+        A relative policy reference is resolved against ``url``. The reference comes
+        from remote content, so unless ``allow_private_policy_hosts`` is set, a policy on
+        another host than ``url`` that is or resolves to a private, loopback or link-local
+        address is not fetched (SSRF guard). Policy fetches do not consult robots.txt.
         """
         for ref in tdm_policy_urls(url, sig):
             if ref in sig.policies:
@@ -256,6 +296,15 @@ class Fetcher:
             absolute = urljoin(url, ref)
             if url_problem(absolute):
                 sig.policies[ref] = TdmPolicy(error=f"not an absolute http(s) URL: {ref!r}")
+            elif (
+                not self.allow_private_policy_hosts
+                and (urlsplit(absolute).hostname or "") != (urlsplit(url).hostname or "")
+                and is_private_host(absolute)
+            ):
+                sig.policies[ref] = TdmPolicy(
+                    error="not fetched: the policy host is a private, loopback or link-local address "
+                    "(Fetcher(allow_private_policy_hosts=True) allows it)"
+                )
             else:
                 sig.policies[ref] = self.policy(absolute)
 

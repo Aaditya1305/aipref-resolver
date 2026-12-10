@@ -117,6 +117,9 @@ def parse_tdmrep(content: str | bytes) -> TdmRepFile:
     except (ValueError, UnicodeDecodeError) as exc:
         out.error = f"invalid JSON: {exc}"
         return out
+    except RecursionError:  # deeply nested arrays/objects: the json decoder recurses
+        out.error = "invalid JSON: nested too deeply"
+        return out
     if isinstance(data, dict):
         out.warnings.append("top-level object instead of array; treated as a one-rule array")
         data = [data]

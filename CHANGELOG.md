@@ -3,6 +3,30 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [0.3.1] - 2026-12-10
+
+### Security
+- Damaged or truncated EPUBs (no usable central directory) no longer inflate every member: local headers are
+  indexed only, and `mimetype`, `container.xml` and the OPF are decompressed lazily under a 12 MiB total cap.
+  A 618 KB file with 150 deflated 4 MiB members used to peak at about 600 MiB. Members with a data descriptor
+  no longer copy the rest of the file. FlateDecode metadata streams in a PDF share a 16 MiB total cap.
+- `parse_tdm_policy()` and `parse_tdmrep()` no longer raise `RecursionError` on deeply nested JSON (a hostile
+  tdmrep.json or policy could end a `batch` run); the error is reported in `.error`.
+- XML that declares entities is rejected in any encoding; the byte search for `<!ENTITY` missed UTF-16.
+- `--fetch-policy` / `Fetcher.fill_policies()` do not fetch a policy on another host that is or resolves to a
+  private, loopback or link-local address (`Fetcher(allow_private_policy_hosts=True)` to allow). New helper
+  `aipref_resolver.fetch.is_private_host()`. The README documents the remaining SSRF limits.
+
+### Fixed
+- PDF: only the document-level XMP (the stream referenced by the Catalog's `/Metadata`) is used. An image,
+  page or form `/Metadata` packet placed after it could lift the document's reservation. Without a visible
+  Catalog, a later packet can no longer lift an earlier `tdm:reservation` 1.
+- TDM Policy: top-level `uid`, `profile` and `assigner` (and the assigner's `uid`) are accepted as `odrl:`
+  compact IRIs and full IRIs too, as documented; this removes false MUST warnings.
+
+### Documentation
+- `scripts/make_document_vectors.py` output is not byte-identical across zlib builds; documented.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
