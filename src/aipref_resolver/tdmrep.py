@@ -9,8 +9,10 @@ Section 6.7 (file < header < HTML; absence never resets a value).
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from html.parser import HTMLParser
+from html import unescape
 
 from .pathmatch import Pattern, url_match_target
 
@@ -161,33 +163,112 @@ def tdm_from_headers(headers: dict[str, str]) -> TdmValue | None:
     return TdmValue("http-header", res, policy.strip() if policy and res == 1 else None, detail)
 
 
-class _MetaParser(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.meta: dict[str, str] = {}
+# A subset of the WHATWG HTML tokenizer (HTML Living Standard, 13.2.5), enough to find <meta>
+# start tags. html.parser is not used: on Python releases without the CVE-2025-6069 fix it is
+# quadratic, and a 30 KB page with an unclosed "<!--" took 47 seconds on Python 3.10.11.
+_SKIP_ATTR_GAP = re.compile(r"[\t\n\f\r /]*")
+_SKIP_WS = re.compile(r"[\t\n\f\r ]*")
+_TAG_NAME_END = re.compile(r"[\t\n\f\r />]")
+_ATTR_NAME_END = re.compile(r"[\t\n\f\r />=]")
+_UNQUOTED_END = re.compile(r"[\t\n\f\r >]")
+_COMMENT_END = re.compile(r"--!?>")
+#: Elements whose content is text, not markup (raw text and escapable raw text elements).
+_TEXT_ELEMENTS = frozenset({"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"})
+_TEXT_END: dict[str, re.Pattern[str]] = {
+    name: re.compile(rf"</{name}[\t\n\f\r />]", re.IGNORECASE) for name in _TEXT_ELEMENTS
+}
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag != "meta":
-            return
-        a = {k.lower(): (v or "") for k, v in attrs}
-        name = a.get("name", "").strip().lower()
-        if name in ("tdm-reservation", "tdm-policy") and name not in self.meta:
-            self.meta[name] = a.get("content", "")
+
+def _start_tag(html: str, i: int) -> tuple[str, dict[str, str], int] | None:
+    """Parse the start tag at ``html[i] == "<"``; return (name, attributes, end) or None at EOF."""
+    m = _TAG_NAME_END.search(html, i + 1)
+    if m is None:
+        return None
+    name = html[i + 1 : m.start()].lower()
+    attrs: dict[str, str] = {}
+    j, n = m.start(), len(html)
+    while True:
+        j = _SKIP_ATTR_GAP.match(html, j).end()  # type: ignore[union-attr] - "*" always matches
+        if j >= n:
+            return None  # EOF in a tag: the tag is dropped
+        if html[j] == ">":
+            return name, attrs, j + 1
+        k = _ATTR_NAME_END.search(html, j + 1)  # the first character may be "="
+        if k is None:
+            return None
+        attr, j = html[j : k.start()].lower(), k.start()
+        value = ""
+        after = _SKIP_WS.match(html, j).end()  # type: ignore[union-attr]
+        if after < n and html[after] == "=":
+            j = _SKIP_WS.match(html, after + 1).end()  # type: ignore[union-attr]
+            if j >= n:
+                return None
+            quote = html[j]
+            if quote in "\"'":
+                close = html.find(quote, j + 1)
+                if close < 0:
+                    return None
+                value, j = html[j + 1 : close], close + 1
+            elif quote != ">":
+                e = _UNQUOTED_END.search(html, j)
+                if e is None:
+                    return None
+                value, j = html[j : e.start()], e.start()
+        attrs.setdefault(attr, unescape(value))  # the first of duplicate attributes wins
+
+
+def _meta_elements(html: str) -> Iterator[dict[str, str]]:
+    """Yield the attributes of each ``<meta>`` start tag, in one linear pass.
+
+    Comments, doctypes, processing instructions, end tags and the content of script,
+    style, title and similar text elements are skipped, so a ``<meta>`` inside them
+    does not count.
+    """
+    i = html.find("<")
+    while 0 <= i < len(html) - 1:
+        nxt = html[i + 1]
+        if html.startswith("<!--", i):
+            if html.startswith(">", i + 4) or html.startswith("->", i + 4):
+                i = html.find("<", html.index(">", i + 4) + 1)  # "<!-->" and "<!--->" are empty comments
+                continue
+            m = _COMMENT_END.search(html, i + 4)
+            if m is None:
+                return  # EOF in a comment
+            i = html.find("<", m.end())
+        elif nxt in "!?/":
+            close = html.find(">", i + 2)  # doctype, bogus comment or end tag
+            if close < 0:
+                return
+            i = html.find("<", close + 1)
+        elif nxt.isascii() and nxt.isalpha():
+            tag = _start_tag(html, i)
+            if tag is None:
+                return
+            name, attrs, j = tag
+            if name == "meta":
+                yield attrs
+            if name in _TEXT_ELEMENTS:
+                m = _TEXT_END[name].search(html, j)
+                if m is None:
+                    return
+                j = m.start()
+            i = html.find("<", j)
+        else:
+            i = html.find("<", i + 1)
 
 
 def tdm_from_html(html: str) -> TdmValue | None:
     """Read TDMRep ``<meta>`` elements from an HTML document (first occurrence wins)."""
-    parser = _MetaParser()
-    try:
-        parser.feed(html)
-        parser.close()
-    except Exception:  # pragma: no cover - HTMLParser is very lenient
-        return None
-    raw = parser.meta.get("tdm-reservation")
+    meta: dict[str, str] = {}
+    for attrs in _meta_elements(html):
+        name = attrs.get("name", "").strip().lower()
+        if name in ("tdm-reservation", "tdm-policy") and name not in meta:
+            meta[name] = attrs.get("content", "")
+    raw = meta.get("tdm-reservation")
     if raw is None:
         return None
     res = parse_reservation(raw)
-    policy = parser.meta.get("tdm-policy")
+    policy = meta.get("tdm-policy")
     detail = f'<meta name="tdm-reservation" content="{raw}">' + (
         "" if res is not None else " (invalid, unset)"
     )

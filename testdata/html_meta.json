@@ -1,0 +1,27 @@
+{
+  "description": "TDMRep Section 6.3: tdm-reservation / tdm-policy read from HTML <meta> elements. Tokenization follows the WHATWG HTML tokenizer: comments, doctypes, end tags and the content of script, style, title, textarea, xmp, iframe, noembed and noframes are not markup; a tag cut off by the end of input is dropped; of duplicate attributes the first wins; character references in attribute values are decoded. The first meta element with a given name wins. 'reservation' is null when no tdm-reservation meta element is found (or its value is invalid), 'policy' is the tdm-policy value when reservation is 1, else null.",
+  "cases": [
+    {"name": "plain", "html": "<head><meta name=\"tdm-reservation\" content=\"1\"><meta name=\"tdm-policy\" content=\"https://example.com/p.json\"></head>", "reservation": 1, "policy": "https://example.com/p.json"},
+    {"name": "case-insensitive tag, attribute and name", "html": "<META NAME=\"TDM-Reservation\" CONTENT=\"1\">", "reservation": 1, "policy": null},
+    {"name": "unquoted and single-quoted values, self-closing", "html": "<meta name=tdm-reservation content='0'/>", "reservation": 0, "policy": null},
+    {"name": "first meta wins", "html": "<meta name=\"tdm-reservation\" content=\"0\"><meta name=\"tdm-reservation\" content=\"1\">", "reservation": 0, "policy": null},
+    {"name": "first duplicate attribute wins", "html": "<meta name=\"tdm-reservation\" content=\"1\" content=\"0\">", "reservation": 1, "policy": null},
+    {"name": "character reference in value", "html": "<meta name=\"tdm-reservation\" content=\"&#49;\"><meta name=\"tdm-policy\" content=\"https://example.com/p?a=1&amp;b=2\">", "reservation": 1, "policy": "https://example.com/p?a=1&b=2"},
+    {"name": "inside a comment", "html": "<!-- <meta name=\"tdm-reservation\" content=\"1\"> -->", "reservation": null, "policy": null},
+    {"name": "comment closed by --!>", "html": "<!-- x --!><meta name=\"tdm-reservation\" content=\"1\">", "reservation": 1, "policy": null},
+    {"name": "abruptly closed empty comments", "html": "<!--><!---><meta name=\"tdm-reservation\" content=\"1\">", "reservation": 1, "policy": null},
+    {"name": "unclosed comment hides the rest", "html": "<!-- <meta name=\"tdm-reservation\" content=\"1\">", "reservation": null, "policy": null},
+    {"name": "inside script", "html": "<script>var s = '<meta name=\"tdm-reservation\" content=\"1\">';</script>", "reservation": null, "policy": null},
+    {"name": "after script", "html": "<script>if (a < b) {}</script><meta name=\"tdm-reservation\" content=\"1\">", "reservation": 1, "policy": null},
+    {"name": "inside title", "html": "<title><meta name=\"tdm-reservation\" content=\"1\"></title>", "reservation": null, "policy": null},
+    {"name": "inside textarea", "html": "<textarea><meta name=\"tdm-reservation\" content=\"1\"></TEXTAREA >", "reservation": null, "policy": null},
+    {"name": "doctype and processing instruction skipped", "html": "<!DOCTYPE html><?xml version=\"1.0\"?><meta name=\"tdm-reservation\" content=\"1\">", "reservation": 1, "policy": null},
+    {"name": "greater-than inside a quoted value", "html": "<meta content=\"a>b\" name=\"x\"><meta name=\"tdm-reservation\" content=\"1\">", "reservation": 1, "policy": null},
+    {"name": "tag cut off at end of input is dropped", "html": "<meta name=\"tdm-reservation\" content=\"1\"", "reservation": null, "policy": null},
+    {"name": "unterminated quoted value", "html": "<meta name=\"tdm-reservation\" content=\"1>", "reservation": null, "policy": null},
+    {"name": "stray less-than signs", "html": "a < b <3 <<meta name=\"tdm-reservation\" content=\"1\">", "reservation": 1, "policy": null},
+    {"name": "invalid value", "html": "<meta name=\"tdm-reservation\" content=\"yes\">", "reservation": null, "policy": null},
+    {"name": "policy ignored without reservation 1", "html": "<meta name=\"tdm-reservation\" content=\"0\"><meta name=\"tdm-policy\" content=\"https://example.com/p.json\">", "reservation": 0, "policy": null},
+    {"name": "whitespace around equals", "html": "<meta name = \"tdm-reservation\"\ncontent\t=\t1>", "reservation": 1, "policy": null}
+  ]
+}

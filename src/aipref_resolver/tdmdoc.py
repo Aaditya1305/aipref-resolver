@@ -302,8 +302,48 @@ def parse_epub(data: bytes) -> TdmDocument:
 
 # -- PDF ---------------------------------------------------------------------
 
-_XMP_RE = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?xmpmeta\b.*?</(?:[A-Za-z_][\w.-]*:)?xmpmeta\s*>", re.S)
-_RDF_RE = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?RDF\b.*?</(?:[A-Za-z_][\w.-]*:)?RDF\s*>", re.S)
+_XMP_TAGS = (
+    re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?xmpmeta\b"),
+    re.compile(rb"</(?:[A-Za-z_][\w.-]*:)?xmpmeta\s*>"),
+)
+_RDF_TAGS = (
+    re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?RDF\b"),
+    re.compile(rb"</(?:[A-Za-z_][\w.-]*:)?RDF\s*>"),
+)
+#: XMP packets considered per PDF when no Catalog is visible (the last ones are kept).
+_MAX_PDF_PACKETS = 256
+
+
+def _elements(data: bytes, tags: tuple[re.Pattern[bytes], re.Pattern[bytes]]) -> list[tuple[int, bytes]]:
+    """Return ``(offset, bytes)`` of each non-overlapping ``<tag ...> ... </tag>`` span.
+
+    Same spans as the lazy regex ``<tag\\b.*?</tag\\s*>``, but in linear time: that regex
+    rescans to the end of the input for every unclosed start tag, so a 200 KB run of
+    ``<x:xmpmeta`` took over 20 seconds. Once no closing tag follows, no later start tag
+    can have one either, so the scan stops there.
+    """
+    start_re, end_re = tags
+    out: list[tuple[int, bytes]] = []
+    pos = 0
+    while (start := start_re.search(data, pos)) is not None:
+        end = end_re.search(data, start.end())
+        if end is None:
+            break
+        out.append((start.start(), data[start.start() : end.end()]))
+        pos = end.end()
+    return out
+
+
+def _first_packet(xml: bytes) -> bytes | None:
+    """The first XMP (``x:xmpmeta``) or, failing that, ``rdf:RDF`` element in ``xml``."""
+    for start_re, end_re in (_XMP_TAGS, _RDF_TAGS):
+        start = start_re.search(xml)
+        end = end_re.search(xml, start.end()) if start else None
+        if start and end:
+            return xml[start.start() : end.end()]
+    return None
+
+
 _META_TYPE_RE = re.compile(rb"/Type\s*/Metadata\b")
 _STREAM_RE = re.compile(rb"stream(?:\r\n|\n|\r)")
 
@@ -401,8 +441,7 @@ def _pdf_object_xml(data: bytes, num: int, gen: int, warnings: list[str]) -> tup
     else:
         stop = data.find(b"endstream", s.end(), s.end() + _MAX_XML_BYTES)
         xml = data[s.end() : stop if stop >= 0 else s.end() + _MAX_XML_BYTES]
-    inner = _XMP_RE.search(xml) or _RDF_RE.search(xml)
-    return s.end(), inner.group() if inner else xml
+    return s.end(), _first_packet(xml) or xml
 
 
 _OBJ_HEADER_RE = re.compile(rb"(?<![0-9])(\d{1,10})\s+(\d{1,5})\s+obj\b")
@@ -432,13 +471,16 @@ def parse_pdf(data: bytes) -> TdmDocument:
     packet without a reservation that is not such a redefinition is reported as a warning.
     """
     doc = TdmDocument("pdf")
-    packets: list[tuple[int, bytes]] = [(m.start(), m.group()) for m in _XMP_RE.finditer(data)]
-    if not packets:
-        packets = [(m.start(), m.group()) for m in _RDF_RE.finditer(data)]
+    packets = _elements(data, _XMP_TAGS) or _elements(data, _RDF_TAGS)
+    if len(packets) > _MAX_PDF_PACKETS:
+        doc.warnings.append(
+            f"{len(packets)} XMP packets found; only the last {_MAX_PDF_PACKETS} are considered "
+            "when no Catalog /Metadata stream is visible"
+        )
+        packets = packets[-_MAX_PDF_PACKETS:]
     stream_warnings: list[str] = []
     for off, xml in _pdf_metadata_streams(data, stream_warnings):
-        inner = _XMP_RE.search(xml) or _RDF_RE.search(xml)
-        packets.append((off, inner.group() if inner else xml))
+        packets.append((off, _first_packet(xml) or xml))
     packets.sort(key=lambda p: p[0])
     parsed: list[tuple[int, dict[str, str], tuple[int, int] | None]] = []
     for off, xml in packets:

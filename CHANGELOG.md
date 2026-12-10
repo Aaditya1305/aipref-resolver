@@ -3,6 +3,41 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [0.4.0] - 2026-12-10
+
+### Security
+- robots.txt and `tdmrep.json` path patterns are matched with a greedy wildcard matcher
+  (`aipref_resolver.pathmatch.glob_match`) instead of a backtracking regex. `Disallow: /*a*a*a*a*b` against
+  a 300-character URL took 22 seconds, and every extra `*` multiplied that, so a hostile robots.txt could
+  stall a crawler. 40 wildcards against a 100 000-character URL now take milliseconds. The old regex is kept
+  in the tests as a reference; 20 000 random pattern/URL pairs agree.
+- PDF: XMP packets are found with a linear scan instead of the lazy regex `<x:xmpmeta\b.*?</x:xmpmeta>`,
+  which rescanned to the end of the file for every unclosed start tag (220 KB of `<x:xmpmeta ` took 22 s,
+  880 KB took 6.5 minutes; a 16 MiB download would never finish). Without a visible Catalog at most the
+  last 256 packets are considered, with a warning.
+- HTML: TDMRep `<meta>` elements are found with a small linear WHATWG-tokenizer subset instead of
+  `html.parser`, which is quadratic on Python releases without the CVE-2025-6069 fix: a 30 KB page with
+  an unclosed `<!--` took 47 seconds on Python 3.10.11. Behaviour changes on malformed markup only: a tag
+  cut off by the end of input is dropped, the first of duplicate attributes wins, and `title`, `textarea`,
+  `xmp`, `iframe`, `noembed`, `noframes` content is text (as in browsers).
+
+### Added
+- CLI exit codes: `batch` exits 4 when an unexpected internal error hit at least one URL; that URL is
+  printed as an `ERROR` row and the run continues (before, any exception other than `ValueError` ended the
+  whole run with a traceback). Ctrl+C exits 130 (`batch` still prints its summary with
+  "interrupted at URL n of m"); a closed stdout (`| head`) exits 141 without a traceback (Windows used to
+  print `OSError: [Errno 22] Invalid argument` twice).
+- Shared vectors: `testdata/html_meta.json` (22 cases).
+
+### Fixed
+- A directory passed as `--robots-file` (or another file option, or the batch list) is reported as
+  "is a directory" instead of Windows' "Permission denied".
+
+### Tests
+- New `tests/test_robustness.py`: timing tests for hostile robots.txt, `tdmrep.json`, PDF and HTML input,
+  differential tests (wildcard matcher vs. regex, XMP scanner vs. the old regex, `<meta>` scanner vs.
+  `html.parser` on ordinary markup), CLI error paths.
+
 ## [0.3.2] - 2026-12-10
 
 ### Fixed

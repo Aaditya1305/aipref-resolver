@@ -5,11 +5,10 @@ TDMRep (Section 6.1.1) reuses the same matching rules for ``location``.
 
 from __future__ import annotations
 
-import re
 from functools import lru_cache
 from urllib.parse import urlsplit
 
-__all__ = ["normalize_path", "url_match_target", "Pattern"]
+__all__ = ["normalize_path", "url_match_target", "Pattern", "glob_match"]
 
 _UNRESERVED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 _HEX = set("0123456789abcdefABCDEF")
@@ -57,11 +56,40 @@ def url_match_target(url: str) -> str:
 
 
 @lru_cache(maxsize=4096)
-def _compile(pattern: str) -> re.Pattern[str]:
+def _split(pattern: str) -> tuple[tuple[str, ...], bool]:
     anchored = pattern.endswith("$")
     body = pattern[:-1] if anchored else pattern
-    regex = ".*".join(re.escape(piece) for piece in body.split("*"))
-    return re.compile(regex + ("\\Z" if anchored else ""), re.DOTALL)
+    return tuple(body.split("*")), anchored
+
+
+def glob_match(pattern: str, target: str) -> bool:
+    """Does ``target`` start with a match of the robots.txt ``pattern``?
+
+    ``*`` matches any sequence of characters and a trailing ``$`` anchors the end
+    (RFC 9309 2.2.3). Runs in roughly linear time: the literal pieces between the
+    wildcards are located greedily, leftmost first, which is exact for patterns that
+    only contain ``*``. A backtracking regex (``.*a.*a.*b``) is exponential in the
+    number of wildcards, so a hostile robots.txt could stall a crawler.
+    """
+    pieces, anchored = _split(pattern)
+    first = pieces[0]
+    if not target.startswith(first):
+        return False
+    if len(pieces) == 1:
+        return not anchored or len(target) == len(first)
+    pos = len(first)
+    middle = pieces[1:-1] if anchored else pieces[1:]
+    for piece in middle:
+        if not piece:
+            continue
+        found = target.find(piece, pos)
+        if found < 0:
+            return False
+        pos = found + len(piece)
+    if anchored:
+        last = pieces[-1]
+        return len(target) - len(last) >= pos and target.endswith(last)
+    return True
 
 
 class Pattern:
@@ -84,7 +112,7 @@ class Pattern:
             return True
         if "*" not in self.norm and not self.norm.endswith("$"):
             return target.startswith(self.norm)
-        return _compile(self.norm).match(target) is not None
+        return glob_match(self.norm, target)
 
     def __repr__(self) -> str:
         return f"Pattern({self.raw!r})"

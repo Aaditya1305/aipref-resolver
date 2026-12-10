@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import math
+import os
 import re
 import sys
 from collections.abc import Callable, Sequence
@@ -23,6 +25,9 @@ EXIT_ALLOWED = 0
 EXIT_DISALLOWED = 1
 EXIT_USAGE = 2
 EXIT_UNSPECIFIED = 3
+EXIT_ERROR = 4
+EXIT_INTERRUPTED = 130  # 128 + SIGINT
+EXIT_BROKEN_PIPE = 141  # 128 + SIGPIPE
 
 _EPILOG = f"""\
 purposes:
@@ -35,6 +40,9 @@ exit codes: check: 0 allowed, 1 disallowed, 3 unspecified; explain: 0 success;
 batch: 0 done (or nothing matched --fail-on), 1 / 3 as --fail-on says, 2 usage error or
 invalid URL line (2 wins over --fail-on, so read the stdout rows or fix the list first);
 all commands: 2 usage error (bad option, unreadable file, malformed --header).
+batch: 4 an unexpected internal error on at least one URL (printed as an ERROR row;
+the other URLs are still processed). 130 interrupted (Ctrl+C; batch still prints its
+summary), 141 stdout closed early (e.g. piped into head).
 
 offline mode: pass --robots-file / --tdmrep-file / --header / --html-file /
 --document-file / --policy-file and --offline to evaluate local inputs without
@@ -209,6 +217,8 @@ class _UsageError(Exception):
 
 
 def _read(path: Path, option: str) -> bytes:
+    if path.is_dir():  # Windows reports a directory as "Permission denied"
+        raise _UsageError(f"{option}: cannot read {str(path)!r}: is a directory")
     try:
         return path.read_bytes()
     except OSError as exc:
@@ -285,41 +295,61 @@ def _batch(args: argparse.Namespace, purpose: Purpose, entries: list[tuple[int, 
 
     f = Fetcher(timeout=args.timeout, delay=args.delay)
     legacy = not args.no_legacy
-    counts: dict[str, int] = {"allowed": 0, "disallowed": 0, "unspecified": 0, "invalid": 0}
+    counts: dict[str, int] = {"allowed": 0, "disallowed": 0, "unspecified": 0, "invalid": 0, "error": 0}
 
     def invalid(url: str, err: str) -> None:
         counts["invalid"] += 1
         print(json.dumps({"url": url, "error": err}) if args.json else f"INVALID\t{_cell(url)}\t{_cell(err)}")
 
-    for n, url in entries:
-        if not url.lower().startswith(("http://", "https://")):
-            invalid(url, f"line {n}: not an absolute http(s) URL")
-            continue
-        problem = url_problem(url)
-        if problem:
-            invalid(url, f"line {n}: {problem}")
-            continue
-        try:
-            sig = Signals(robots=f.robots(url), tdmrep=f.tdmrep(url))
-            if not args.no_resource and sig.robots is not None and sig.robots.crawl(url, args.ua).allowed:
-                f.fill_resource(url, sig)
-            if args.fetch_policy:
-                f.fill_policies(url, sig)
-        except ValueError as exc:  # defensive: anything the checks above did not foresee
-            invalid(url, f"line {n}: {exc}")
-            continue
-        d = resolve(url, args.ua, purpose, sig, legacy_vocab=legacy)
-        counts[d.decision.value] += 1
-        if args.json:
-            print(json.dumps({"url": url, **d.to_dict()}))
-        else:
-            print(f"{d.decision.value.upper()}\t{_cell(url)}\t{d.rule}")
+    def error(url: str, err: str) -> None:
+        counts["error"] += 1
+        print(json.dumps({"url": url, "error": err}) if args.json else f"ERROR\t{_cell(url)}\t{_cell(err)}")
+
+    done = 0
+    try:
+        for n, url in entries:
+            done += 1
+            if not url.lower().startswith(("http://", "https://")):
+                invalid(url, f"line {n}: not an absolute http(s) URL")
+                continue
+            problem = url_problem(url)
+            if problem:
+                invalid(url, f"line {n}: {problem}")
+                continue
+            try:
+                sig = Signals(robots=f.robots(url), tdmrep=f.tdmrep(url))
+                if not args.no_resource and sig.robots is not None and sig.robots.crawl(url, args.ua).allowed:
+                    f.fill_resource(url, sig)
+                if args.fetch_policy:
+                    f.fill_policies(url, sig)
+                d = resolve(url, args.ua, purpose, sig, legacy_vocab=legacy)
+            except ValueError as exc:  # defensive: anything the checks above did not foresee
+                invalid(url, f"line {n}: {exc}")
+                continue
+            except Exception as exc:  # a bug must not end a long run over hostile sites
+                error(url, f"line {n}: internal error {type(exc).__name__}: {exc} (please report this)")
+                continue
+            counts[d.decision.value] += 1
+            if args.json:
+                print(json.dumps({"url": url, **d.to_dict()}))
+            else:
+                print(f"{d.decision.value.upper()}\t{_cell(url)}\t{d.rule}")
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        print(
+            "summary: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" ({purpose.value}); "
+            f"interrupted at URL {done} of {len(entries)}",
+            file=sys.stderr,
+        )
+        return EXIT_INTERRUPTED
     print(
         "summary: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" ({purpose.value})",
         file=sys.stderr,
     )
     if counts["invalid"]:
         return EXIT_USAGE
+    if counts["error"]:
+        return EXIT_ERROR
     if args.fail_on == "disallowed" and counts["disallowed"]:
         return EXIT_DISALLOWED
     if args.fail_on == "unspecified" and counts["unspecified"]:
@@ -332,6 +362,27 @@ def _print_decision(d: dict[str, object], out: list[str]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI; return the exit code (see the epilog of ``--help``)."""
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    except OSError as exc:
+        # The reader of stdout went away (``| head``): POSIX raises BrokenPipeError,
+        # Windows an OSError with EINVAL. Stop quietly instead of printing a traceback.
+        if not isinstance(exc, BrokenPipeError) and exc.errno != errno.EINVAL:
+            raise
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, sys.stdout.fileno())  # the final flush at exit must not fail again
+            finally:
+                os.close(devnull)
+        return EXIT_BROKEN_PIPE
+
+
+def _main(argv: Sequence[str] | None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     _configure_output()

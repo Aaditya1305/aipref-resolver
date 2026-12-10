@@ -97,8 +97,13 @@ Exit codes:
 | 1 | disallowed | - |
 | 2 | usage error: bad option or purpose, non-http(s) URL, unreadable `--robots-file`/`--tdmrep-file`/`--html-file`/`--document-file`/`--policy-file`/batch file, malformed `--header` | same (`batch`: also any invalid URL line) |
 | 3 | unspecified | - |
+| 130 | interrupted (Ctrl+C) | same |
+| 141 | stdout closed early (for example piped into `head`); no traceback | same |
 
 `batch` exits 0 when done, unless `--fail-on` is set and a URL has that decision (1 for disallowed, 3 for unspecified).
+An unexpected internal error on one URL (a bug: please report it) is printed as an `ERROR` row (or `{"url", "error"}` with `--json`),
+the run continues, and `batch` exits 4 unless an invalid line already makes it exit 2. On Ctrl+C `batch` still prints its summary
+("interrupted at URL n of m") and exits 130.
 An invalid URL line (not absolute http(s), or containing a space or control character) makes `batch` exit 2, and 2 wins over
 `--fail-on`: a list with one disallowed and one invalid URL exits 2. A CI gate that needs the disallowed result should fix or filter
 the invalid lines first (they are printed as `INVALID` rows or, with `--json`, as `{"url", "error"}` objects; the other lines are still processed).
@@ -242,6 +247,16 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
   keys, the common `disallow` misspellings, user-agent values with `/version` suffixes, a
   `tdmrep.json` holding a single object instead of an array, and `"1"` as a string. A robots.txt
   larger than 500 KiB is truncated (RFC 9309 2.5). A robots.txt that looks like HTML gets a warning.
+- **HTML `<meta>`.** TDMRep `<meta>` elements are found with a small subset of the
+  [WHATWG HTML tokenizer](https://html.spec.whatwg.org/multipage/parsing.html#tokenization), not
+  `html.parser`: comments (also `--!>`, `<!-->`), doctypes, end tags and the content of `script`, `style`,
+  `title`, `textarea`, `xmp`, `iframe`, `noembed` and `noframes` are skipped; a tag cut off by the end of
+  input is dropped; of duplicate attributes the first wins; character references in values are decoded.
+  Cases: [`testdata/html_meta.json`](testdata/html_meta.json).
+- **Hostile input.** Matching and scanning run in about linear time: robots.txt and `tdmrep.json`
+  patterns use a greedy wildcard matcher instead of a backtracking regex, PDF XMP packets and HTML tags
+  are scanned without rescanning. Without a visible Catalog at most the last 256 XMP packets of a PDF are
+  considered (with a warning).
 
 ## Limitations
 
@@ -260,7 +275,7 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
 
 ## Tested against
 
-The unit tests, seeded fuzz tests (random and mutated input must never crash a parser; 400 rounds by default, set `AIPREF_FUZZ_ROUNDS` / `AIPREF_FUZZ_SEED` for a longer run) and 121 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
+The unit tests, seeded fuzz tests (random and mutated input must never crash a parser; 400 rounds by default, set `AIPREF_FUZZ_ROUNDS` / `AIPREF_FUZZ_SEED` for a longer run), hostile-input tests (each pathological input must finish within seconds; see `tests/test_robustness.py`) and 143 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
 (Python 3.10 and 3.13). Many vectors come straight from spec examples (attach-05 Figure 2, vocab-08
 Sections 6 and 6.5, RFC 9309 Figures 2 to 4, and TDMRep Examples 1 and 2).
 
