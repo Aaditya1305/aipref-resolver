@@ -17,7 +17,7 @@ import pytest
 from aipref_resolver import Pref, Purpose, Signals, explain, parse_robots, resolve
 from aipref_resolver.cli import main
 from aipref_resolver.contrib.scrapy import AiprefMiddleware, IgnoreRequest
-from aipref_resolver.fetch import Fetcher, origin_of
+from aipref_resolver.fetch import Fetcher, origin_of, url_problem
 from aipref_resolver.pathmatch import normalize_path
 from aipref_resolver.robots import MAX_ROBOTS_BYTES, RobotsStatus
 from aipref_resolver.sfv import InnerList, Item, SFVParseError, Token, parse_dictionary
@@ -151,6 +151,7 @@ _ROUTES: dict[str, tuple[int, dict[str, str], bytes]] = {
         {"Content-Type": "application/json"},
         b'[{"location": "/", "tdm-reservation": 1}]',
     ),
+    "/caf%C3%A9": (200, {"Content-Type": "text/html", "Content-Usage": "search=y"}, b"<html></html>"),
     "/page": (
         200,
         {"Content-Type": "text/html; charset=utf-8", "Content-Usage": "search=y"},
@@ -272,6 +273,108 @@ def test_cli_batch_stdin(
     monkeypatch.setattr(sys, "stdin", _In())
     assert main(["batch", "-", "--ua", "MyBot", "--fail-on", "disallowed"]) == 1
     assert capsys.readouterr().out.startswith("DISALLOWED\t")
+
+
+def test_batch_survives_space_control_chars_and_tabs(
+    server: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression 0.2.1: http.client.InvalidURL used to abort the whole batch with a traceback."""
+    urls = tmp_path / "urls.txt"
+    urls.write_text(
+        f"{server}/a b\n{server}/c\x01d\nfoo\t{server}/x\n{server}/page\nhttp://\nhttp://h:99999/\n",
+        encoding="utf-8",
+    )
+    assert main(["batch", str(urls), "--ua", "MyBot", "-p", "search"]) == 2  # invalid lines
+    cap = capsys.readouterr()
+    rows = [line.split("\t") for line in cap.out.splitlines()]
+    assert len(rows) == 6 and all(len(r) == 3 for r in rows)  # a TAB inside a line cannot split a row
+    assert [r[0] for r in rows] == ["INVALID"] * 3 + ["ALLOWED"] + ["INVALID"] * 2
+    assert "\\x01" in rows[1][1] and "\\x09" in rows[2][1]
+    assert "invalid 5" in cap.err and "allowed 1" in cap.err  # summary printed, run completed
+    assert main(["batch", str(urls), "--json", "--no-resource"]) == 2
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert sum("error" in r for r in out) == 5
+
+
+def test_check_rejects_url_with_space_cleanly(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["check", "http://127.0.0.1:1/a b"])
+    assert exc.value.code == 2
+    assert "space or control character" in capsys.readouterr().err
+
+
+def test_fetcher_get_never_raises_for_bad_urls() -> None:
+    f = Fetcher(timeout=1)
+    for bad in ["http://127.0.0.1:1/a b", "http://127.0.0.1:1/\x00", "http://[::1", "http://h:99999/", "x"]:
+        res = f.get(bad, 100)
+        assert res.status == 0 and res.error, bad
+    assert url_problem("http://h/ok?q=1") is None
+    assert url_problem("http://h/a\u00a0b") is not None  # non-breaking space
+
+
+def test_non_ascii_url_is_fetched_encoded(
+    server: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression 0.2.1: non-ASCII URLs made urlopen fail, so the fetch was skipped silently."""
+    urls = tmp_path / "urls.txt"
+    urls.write_text(f"{server}/caf\u00e9\n", encoding="utf-8")
+    assert main(["batch", str(urls), "-p", "search", "--json"]) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["decision"] == "allowed"  # Content-Usage header of /caf%C3%A9 was seen
+    assert "/caf%C3%A9" in _Handler.hits
+    assert Fetcher(timeout=1).get("http://b\u00fccher.invalid/x", 10).status == 0  # IDNA host: clean error
+
+
+def test_unfetched_resource_is_reported_as_warning() -> None:
+    sig = Signals()
+    Fetcher(timeout=1).fill_resource("http://127.0.0.1:1/x y", sig)
+    d = resolve("http://127.0.0.1:1/x", "*", "search", sig)
+    assert any("not fetched" in w for w in d.warnings)
+
+
+def test_batch_output_survives_legacy_console_encoding(
+    server: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression 0.2.1: print() raised UnicodeEncodeError on cp1252 stdout (piped, Windows)."""
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="cp1252", errors="strict", newline="\n")
+    err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    urls = tmp_path / "urls.txt"
+    urls.write_bytes(
+        f"{server}/page\n".encode() + b"\xff\xfe\n" + "http://127.0.0.1:1/\u65e5\u672c\n".encode()
+    )
+    assert main(["batch", str(urls), "--no-resource"]) == 2
+    out.flush()
+    text = raw.getvalue().decode("cp1252")
+    assert text.count("INVALID") == 1 and "\\ufffd" in text and "\\u65e5" in text
+
+
+def test_delay_and_timeout_are_validated(capsys: pytest.CaptureFixture[str]) -> None:
+    for bad in (
+        ["--delay", "-1"],
+        ["--delay", "nan"],
+        ["--delay", "inf"],
+        ["--timeout", "nan"],
+        ["--timeout", "0"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            main(["batch", "-", *bad])
+        assert exc.value.code == 2, bad
+    with pytest.raises(SystemExit):
+        main(["check", "https://x/", "--timeout", "-3"])
+    capsys.readouterr()
+
+
+def test_delay_applies_to_every_request(server: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("aipref_resolver.fetch.time.sleep", sleeps.append)
+    Fetcher(timeout=5, delay=30).signals(server + "/page")  # robots.txt, tdmrep.json, page
+    assert len(sleeps) == 2 and all(0 < x <= 30 for x in sleeps)  # no pause before the first request
+    sleeps.clear()
+    Fetcher(timeout=5).signals(server + "/page")
+    assert sleeps == []
 
 
 # --- Scrapy middleware -----------------------------------------------------------

@@ -59,6 +59,8 @@ class Signals:
     tdmrep: TdmRepFile | None = None
     headers: HeaderInput | None = None
     html: str | None = None
+    #: Notes from whoever gathered the signals (e.g. "resource fetch failed"); copied into the decision.
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -161,7 +163,7 @@ def resolve(
     tdm_set = frozenset(Purpose.parse(p) for p in tdm_purposes)
     headers = normalize_headers(signals.headers)
     found: list[Signal] = []
-    warnings: list[str] = []
+    warnings: list[str] = list(signals.warnings)
 
     # 1. robots.txt acquisition gate -------------------------------------------
     robots = signals.robots

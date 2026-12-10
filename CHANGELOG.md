@@ -3,6 +3,28 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [0.2.1] - 2026-12-10
+
+### Fixed
+- `batch` / `check`: a URL containing a space or control character (for example `http://host/a b`) crashed
+  with an uncaught `http.client.InvalidURL`, aborting the whole batch with exit code 1 (the same code as
+  `--fail-on disallowed`). `batch` now reports such lines as `INVALID` (exit 2) and carries on; `check` exits 2
+  with a usage error. `Fetcher.get` also catches `http.client.HTTPException` and never raises for a bad URL.
+- Output no longer raises `UnicodeEncodeError` on a legacy console encoding (cp1252 stdout when piped on
+  Windows): stdout/stderr are switched to backslash escapes for unencodable characters.
+- Non-ASCII URLs (`http://host/café`, IDN hosts) are now fetched as IRIs converted per RFC 3987 instead of
+  failing inside `urllib` and silently yielding `unspecified`. A resource that could not be fetched now adds a
+  warning to the decision (new `Signals.warnings`, `Fetcher.fill_resource`).
+- `batch` text output: control characters such as TAB inside a URL line are escaped, so every row has exactly
+  three TAB-separated fields.
+- `--timeout` and `--delay` reject nan, inf and negative values (exit 2). `--delay` now spaces out every request,
+  including the robots.txt and tdmrep.json fetches of a new origin (it was only applied before resource fetches).
+
+### Changed
+- Documented that an invalid URL line (exit 2) wins over `--fail-on`.
+- Fuzz tests: `AIPREF_FUZZ_ROUNDS` and `AIPREF_FUZZ_SEED` environment variables select the round count and
+  seed; new fuzz and regression tests cover `batch` lines with spaces, control characters and non-ASCII text.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

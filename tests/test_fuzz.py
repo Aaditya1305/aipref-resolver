@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import random
 from collections.abc import Callable
 from pathlib import Path
@@ -26,12 +27,14 @@ from aipref_resolver import (
     parse_usage_statement,
     resolve,
 )
+from aipref_resolver.cli import main
 from aipref_resolver.pathmatch import Pattern, normalize_path, url_match_target
 from aipref_resolver.sfv import SFVParseError, parse_dictionary
 from aipref_resolver.tdmrep import tdm_from_html
 
-ROUNDS = 400
-SEED = 20261210
+#: Override with e.g. ``AIPREF_FUZZ_ROUNDS=8000 AIPREF_FUZZ_SEED=1 pytest tests/test_fuzz.py`` for a long run.
+ROUNDS = int(os.environ.get("AIPREF_FUZZ_ROUNDS", "400"))
+SEED = int(os.environ.get("AIPREF_FUZZ_SEED", "20261210"))
 DATA = Path(__file__).resolve().parent.parent / "testdata"
 
 _ALPHABET = [
@@ -270,3 +273,28 @@ def test_fuzz_resolve_end_to_end() -> None:
             assert d.decision in set(Pref)
             json.dumps(d.to_dict())
         json.dumps(explain(url, token, sig))
+
+
+def test_fuzz_batch_lines_never_crash(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Random URL-ish lines through ``batch`` (closed local port: no real network traffic)."""
+    rng = random.Random(SEED + 4)
+    alphabet = list(" \t\x00\x01\x7f\x85\u00a0\u00e9\u65e5\ufffd%?#/:@[]\\") + list("abcXYZ019.-_~")
+    lines = []
+    for _ in range(max(20, ROUNDS // 4)):
+        tail = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
+        head = rng.choice(
+            [
+                "http://127.0.0.1:1/",
+                "http:///",
+                "http://[::1/",
+                "http://h:99999/",
+                "x",
+            ]
+        )
+        lines.append(head + tail)
+    urls = tmp_path / "fuzz.txt"
+    urls.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for extra in (["--json"], ["--no-resource", "--fail-on", "unspecified"]):
+        rc = main(["batch", str(urls), "-p", "search", "--timeout", "1", *extra])
+        assert rc in (0, 1, 2, 3)
+        assert "summary:" in capsys.readouterr().err

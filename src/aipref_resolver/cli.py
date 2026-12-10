@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import math
+import re
 import sys
-import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import ATTACH_REVISION, TDMREP_VERSION, VOCAB_REVISION, __version__
@@ -29,7 +31,8 @@ purposes:
 
 exit codes: check: 0 allowed, 1 disallowed, 3 unspecified; explain: 0 success;
 batch: 0 done (or nothing matched --fail-on), 1 / 3 as --fail-on says, 2 usage error or
-invalid URL line; all commands: 2 usage error (bad option, unreadable file, malformed --header).
+invalid URL line (2 wins over --fail-on, so read the stdout rows or fix the list first);
+all commands: 2 usage error (bad option, unreadable file, malformed --header).
 
 offline mode: pass --robots-file / --tdmrep-file / --header / --html-file and
 --offline to evaluate local inputs without any network access.
@@ -37,6 +40,42 @@ offline mode: pass --robots-file / --tdmrep-file / --header / --html-file and
 implements: RFC 9309, {VOCAB_REVISION}, {ATTACH_REVISION},
 {TDMREP_VERSION}, Cloudflare Content Signals.
 """
+
+
+def _finite_float(minimum: float, strict: bool) -> Callable[[str], float]:
+    """argparse type: a finite number >= ``minimum`` (> if ``strict``); rejects nan, inf and negatives."""
+
+    def conv(text: str) -> float:
+        try:
+            value = float(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+        if not math.isfinite(value) or value < minimum or (strict and value == minimum):
+            rel = "greater than" if strict else "at least"
+            raise argparse.ArgumentTypeError(f"must be a finite number {rel} {minimum:g}, got {text!r}")
+        return value
+
+    return conv
+
+
+_TIMEOUT = _finite_float(0.0, strict=True)
+_DELAY = _finite_float(0.0, strict=False)
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _cell(text: str) -> str:
+    """Escape control characters (TAB, newline, ...) so one TSV row stays one row with three fields."""
+    return _CONTROL.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
+def _configure_output() -> None:
+    """Never die with UnicodeEncodeError on a legacy console code page (e.g. cp1252 when piped)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(OSError, ValueError):  # exotic stream: leave it alone
+                reconfigure(errors="backslashreplace")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -83,7 +122,7 @@ def _build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="ignore labels from earlier aipref vocab drafts (train-genai, bots, all)",
         )
-        sp.add_argument("--timeout", type=float, default=10.0, help="network timeout in seconds")
+        sp.add_argument("--timeout", type=_TIMEOUT, default=10.0, help="network timeout in seconds")
 
     c = sub.add_parser(
         "check",
@@ -121,13 +160,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="do not fetch the URLs themselves (only robots.txt and tdmrep.json, once per origin)",
     )
     b.add_argument("--no-legacy", action="store_true", help="ignore labels from earlier aipref vocab drafts")
-    b.add_argument("--timeout", type=float, default=10.0, help="network timeout in seconds")
+    b.add_argument("--timeout", type=_TIMEOUT, default=10.0, help="network timeout in seconds")
     b.add_argument(
         "--delay",
-        type=float,
+        type=_DELAY,
         default=0.0,
         metavar="SECONDS",
-        help="sleep this long before each fetch of a URL itself (default: 0)",
+        help="minimum pause between two network requests, including robots.txt and tdmrep.json (default: 0)",
     )
     b.add_argument(
         "--fail-on",
@@ -181,8 +220,7 @@ def _gather(args: argparse.Namespace) -> Signals:
         sig.tdmrep = f.tdmrep(args.url)
     want_resource = not args.no_resource and sig.headers is None and sig.html is None
     if want_resource and sig.robots.crawl(args.url, args.ua).allowed:
-        headers, html, _ = f.resource(args.url)
-        sig.headers, sig.html = headers, html
+        f.fill_resource(args.url, sig)
     return sig
 
 
@@ -198,33 +236,37 @@ def _read_urls(path: Path) -> list[tuple[int, str]]:
 
 
 def _batch(args: argparse.Namespace, purpose: Purpose, entries: list[tuple[int, str]]) -> int:
-    from .fetch import Fetcher  # imported lazily: the core stays network-free
+    from .fetch import Fetcher, url_problem  # imported lazily: the core stays network-free
 
-    f = Fetcher(timeout=args.timeout)
+    f = Fetcher(timeout=args.timeout, delay=args.delay)
     legacy = not args.no_legacy
     counts: dict[str, int] = {"allowed": 0, "disallowed": 0, "unspecified": 0, "invalid": 0}
+
+    def invalid(url: str, err: str) -> None:
+        counts["invalid"] += 1
+        print(json.dumps({"url": url, "error": err}) if args.json else f"INVALID\t{_cell(url)}\t{_cell(err)}")
+
     for n, url in entries:
         if not url.lower().startswith(("http://", "https://")):
-            counts["invalid"] += 1
-            err = f"line {n}: not an absolute http(s) URL"
-            print(json.dumps({"url": url, "error": err}) if args.json else f"INVALID\t{url}\t{err}")
+            invalid(url, f"line {n}: not an absolute http(s) URL")
+            continue
+        problem = url_problem(url)
+        if problem:
+            invalid(url, f"line {n}: {problem}")
             continue
         try:
             sig = Signals(robots=f.robots(url), tdmrep=f.tdmrep(url))
             if not args.no_resource and sig.robots is not None and sig.robots.crawl(url, args.ua).allowed:
-                if args.delay > 0:
-                    time.sleep(args.delay)
-                sig.headers, sig.html, _ = f.resource(url)
-        except ValueError as exc:  # e.g. a URL without host name
-            counts["invalid"] += 1
-            print(json.dumps({"url": url, "error": str(exc)}) if args.json else f"INVALID\t{url}\t{exc}")
+                f.fill_resource(url, sig)
+        except ValueError as exc:  # defensive: anything the checks above did not foresee
+            invalid(url, f"line {n}: {exc}")
             continue
         d = resolve(url, args.ua, purpose, sig, legacy_vocab=legacy)
         counts[d.decision.value] += 1
         if args.json:
             print(json.dumps({"url": url, **d.to_dict()}))
         else:
-            print(f"{d.decision.value.upper()}\t{url}\t{d.rule}")
+            print(f"{d.decision.value.upper()}\t{_cell(url)}\t{d.rule}")
     print(
         "summary: " + ", ".join(f"{k} {v}" for k, v in counts.items()) + f" ({purpose.value})",
         file=sys.stderr,
@@ -245,6 +287,7 @@ def _print_decision(d: dict[str, object], out: list[str]) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    _configure_output()
     try:
         purpose = Purpose.parse(args.purpose) if args.command in ("check", "batch") else None
     except ValueError as exc:
@@ -258,6 +301,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _batch(args, purpose, entries)
     if not args.url.lower().startswith(("http://", "https://")):
         parser.error("url must be an absolute http(s) URL")
+    from .fetch import url_problem
+
+    problem = url_problem(args.url)
+    if problem:
+        parser.error(problem)
     try:
         signals = _gather(args)
     except _UsageError as exc:

@@ -7,19 +7,20 @@ robots.txt and tdmrep.json are cached per origin (scheme, host, port).
 
 from __future__ import annotations
 
+import http.client
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from email.message import Message
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from . import __version__
 from .resolve import Signals
 from .robots import MAX_ROBOTS_BYTES, RobotsTxt, parse_robots
 from .tdmrep import TdmRepFile, parse_tdmrep
 
-__all__ = ["Fetcher", "FetchResult", "DEFAULT_HTTP_USER_AGENT", "origin_of"]
+__all__ = ["Fetcher", "FetchResult", "DEFAULT_HTTP_USER_AGENT", "origin_of", "url_problem"]
 
 #: Generic HTTP User-Agent. It is *not* the robots.txt product token.
 DEFAULT_HTTP_USER_AGENT = f"aipref-resolver/{__version__} (+https://github.com/Xeltic69/aipref-resolver)"
@@ -38,6 +39,42 @@ def origin_of(url: str) -> str:
         host = f"[{host}]"
     port = f":{p.port}" if p.port else ""
     return urlunsplit((p.scheme.lower(), host.lower() + port, "", "", ""))
+
+
+def url_problem(url: str) -> str | None:
+    """Return why ``url`` cannot be fetched (space, control character, no http(s) host) or ``None``."""
+    for ch in url:
+        if ch <= " " or ch == "" or "" <= ch <= "" or ch.isspace():
+            return f"URL contains a space or control character ({ch!r})"
+    try:
+        p = urlsplit(url)
+        host = p.hostname
+        p.port  # noqa: B018 - raises ValueError for an invalid port
+    except ValueError as exc:
+        return f"invalid URL: {exc}"
+    if p.scheme not in ("http", "https") or not host:
+        return "not an absolute http(s) URL"
+    return None
+
+
+def _ascii_url(url: str) -> str:
+    """Make an IRI sendable: IDNA host, percent-encoded non-ASCII elsewhere (RFC 3987 3.1)."""
+    if url.isascii():
+        return url
+    p = urlsplit(url)
+    host = p.hostname or ""
+    host = host.encode("idna").decode("ascii") if host else host  # UnicodeError is a ValueError
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host + (f":{p.port}" if p.port else "")
+    if p.username is not None:
+        user = quote(p.username, safe="%!$&'()*+,;=")
+        pw = f":{quote(p.password, safe='%!$&()*+,;=')}" if p.password is not None else ""
+        netloc = f"{user}{pw}@{netloc}"
+    safe = "%!$&'()*+,;=:@/?~"
+    return urlunsplit(
+        (p.scheme, netloc, quote(p.path, safe=safe), quote(p.query, safe=safe), quote(p.fragment, safe=safe))
+    )
 
 
 @dataclass
@@ -63,6 +100,9 @@ class Fetcher:
     cache_ttl:
         Seconds to cache robots.txt / tdmrep.json per origin (RFC 9309 allows
         up to 24 hours).
+    delay:
+        Minimum number of seconds between the start of two network requests
+        (robots.txt, tdmrep.json and resources alike). 0 disables it.
     """
 
     def __init__(
@@ -70,25 +110,38 @@ class Fetcher:
         http_user_agent: str = DEFAULT_HTTP_USER_AGENT,
         timeout: float = 10.0,
         cache_ttl: float = 24 * 3600,
+        delay: float = 0.0,
     ) -> None:
         self.http_user_agent = http_user_agent
         self.timeout = timeout
         self.cache_ttl = cache_ttl
+        self.delay = delay
+        self._last_request: float | None = None
         self._robots: dict[str, tuple[float, RobotsTxt]] = {}
         self._tdmrep: dict[str, tuple[float, TdmRepFile | None]] = {}
 
     # -- low level -----------------------------------------------------------
     def get(self, url: str, max_bytes: int, method: str = "GET") -> FetchResult:
         """Perform one request; never raises for HTTP or network errors."""
-        req = urllib.request.Request(url, method=method, headers={"User-Agent": self.http_user_agent})
+        problem = url_problem(url)
+        if problem:
+            return FetchResult(url, 0, [], b"", f"ValueError: {problem}")
+        if self.delay > 0 and self._last_request is not None:
+            wait = self.delay - (time.monotonic() - self._last_request)
+            if wait > 0:
+                time.sleep(wait)
+        self._last_request = time.monotonic()
         try:
+            req = urllib.request.Request(
+                _ascii_url(url), method=method, headers={"User-Agent": self.http_user_agent}
+            )
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 body = resp.read(max_bytes) if method != "HEAD" else b""
                 return FetchResult(resp.geturl(), resp.status, list(resp.headers.items()), body)
         except urllib.error.HTTPError as exc:
             hdrs = list(exc.headers.items()) if isinstance(exc.headers, Message) else []
             return FetchResult(url, exc.code, hdrs, b"", f"HTTP {exc.code}")
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             reason = getattr(exc, "reason", exc)
             return FetchResult(url, 0, [], b"", f"{type(exc).__name__}: {reason}")
 
@@ -135,7 +188,17 @@ class Fetcher:
         return tdm
 
     def resource(self, url: str) -> tuple[list[tuple[str, str]], str | None, int]:
-        """GET the resource; return (headers, html text or None, status)."""
+        """GET the resource; return (headers, html text or None, status). Status 0 = not fetched."""
+        headers, html, status, _ = self._resource(url)
+        return headers, html, status
+
+    def fill_resource(self, url: str, sig: Signals) -> None:
+        """Fetch the resource into ``sig``; a failed fetch is recorded as a warning, not hidden."""
+        sig.headers, sig.html, status, error = self._resource(url)
+        if status == 0:
+            sig.warnings.append(f"resource was not fetched, so its headers and HTML are unknown: {error}")
+
+    def _resource(self, url: str) -> tuple[list[tuple[str, str]], str | None, int, str | None]:
         res = self.get(url, _MAX_RESOURCE_BYTES)
         html: str | None = None
         ctype = next((v for k, v in res.headers if k.lower() == "content-type"), "")
@@ -147,7 +210,7 @@ class Fetcher:
                 html = res.body.decode(charset, errors="replace")
             except LookupError:
                 html = res.body.decode("utf-8", errors="replace")
-        return res.headers, html, res.status
+        return res.headers, html, res.status, res.error
 
     def signals(self, url: str, fetch_resource: bool = True, product_token: str = "*") -> Signals:
         """Collect all signals for ``url``.
@@ -159,7 +222,5 @@ class Fetcher:
         tdm = self.tdmrep(url)
         sig = Signals(robots=robots, tdmrep=tdm)
         if fetch_resource and robots.crawl(url, product_token).allowed:
-            headers, html, _ = self.resource(url)
-            sig.headers = headers
-            sig.html = html
+            self.fill_resource(url, sig)
         return sig

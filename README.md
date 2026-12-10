@@ -69,8 +69,8 @@ Without `--offline` and the file options, robots.txt, tdmrep.json and the page i
 - `--no-resource` skips fetching the page itself. Only robots.txt and tdmrep.json are fetched.
 - `batch FILE [--purpose P] [--ua TOKEN] [--json] [--fail-on disallowed|unspecified]` checks many URLs
   (one per line, `-` reads stdin). robots.txt and tdmrep.json are fetched once per origin, so auditing a
-  crawl frontier costs one request per site plus (unless `--no-resource`) one per URL; use `--delay`
-  to space those out. Output is `DECISION<TAB>url<TAB>rule` per line, or JSON Lines with `--json`; the
+  crawl frontier costs one request per site plus (unless `--no-resource`) one per URL; use `--delay SECONDS`
+  to keep at least that long between any two requests (robots.txt and tdmrep.json fetches included). Output is `DECISION<TAB>url<TAB>rule` per line, or JSON Lines with `--json`; the
   summary goes to stderr.
 - `--no-legacy` ignores labels from earlier aipref vocab drafts (see below).
 
@@ -84,6 +84,14 @@ Exit codes:
 | 3 | unspecified | - |
 
 `batch` exits 0 when done, unless `--fail-on` is set and a URL has that decision (1 for disallowed, 3 for unspecified).
+An invalid URL line (not absolute http(s), or containing a space or control character) makes `batch` exit 2, and 2 wins over
+`--fail-on`: a list with one disallowed and one invalid URL exits 2. A CI gate that needs the disallowed result should fix or filter
+the invalid lines first (they are printed as `INVALID` rows or, with `--json`, as `{"url", "error"}` objects; the other lines are still processed).
+Control characters (for example a TAB) inside a URL line are shown escaped (`	`) so every text row keeps exactly three TAB-separated fields.
+Output never fails on a legacy console encoding: characters it cannot encode are written as backslash escapes.
+Non-ASCII URLs are sent as IRIs converted per RFC 3987 (IDNA host, percent-encoded path/query). If the page itself cannot be fetched,
+the decision carries a warning ("resource was not fetched ..."); without the page's headers it is usually `unspecified`.
+`--timeout` must be a finite number greater than 0 and `--delay` a finite number of at least 0; other values are usage errors (exit 2).
 
 Purposes: `train-ai` (aliases `train-genai`, `ai-train`), `ai-use` (alias `ai-input`), `search`, `crawl`.
 `--ua` is the robots.txt **product token** of your crawler (e.g. `MyBot`), not a full User-Agent header.
@@ -209,7 +217,7 @@ The implemented revisions are exported as `aipref_resolver.VOCAB_REVISION`, `ATT
 
 ## Tested against
 
-The unit tests, seeded fuzz tests (random and mutated input must never crash a parser) and 98 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
+The unit tests, seeded fuzz tests (random and mutated input must never crash a parser; 400 rounds by default, set `AIPREF_FUZZ_ROUNDS` / `AIPREF_FUZZ_SEED` for a longer run) and 98 shared vector checks in [`testdata/`](testdata/) pass on Linux and Windows
 (Python 3.10 and 3.13). Many vectors come straight from spec examples (attach-05 Figure 2, vocab-08
 Sections 6 and 6.5, RFC 9309 Figures 2 to 4, and TDMRep Examples 1 and 2).
 
