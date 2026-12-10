@@ -1,0 +1,12 @@
+# Example robots.txt combining all signal types understood by aipref-resolver.
+User-Agent: *
+Allow: /
+Disallow: /private/
+# IETF aipref (draft-ietf-aipref-attach-05 + vocab-08)
+Content-Usage: train-ai=n, search=y
+Content-Usage: /open-data/ train-ai=y
+# Cloudflare Content Signals
+Content-Signal: search=yes, ai-input=no, ai-train=no
+
+User-Agent: GPTBot
+Disallow: /
